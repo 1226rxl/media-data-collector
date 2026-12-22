@@ -1,0 +1,4 @@
+interface:
+  display_name: "Meltwater 数据下载"
+  short_description: "复用融文下载服务执行舆情采集、断点续采和 Excel 交付核验"
+  default_prompt: "使用 $meltwater-data-download 按我提供的搜索条件下载数据并核验交付文件。"
