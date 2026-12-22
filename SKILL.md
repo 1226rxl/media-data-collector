@@ -1,9 +1,9 @@
 ---
-name: meltwater-data-download
+name: media-data-collector
 description: 使用现有 download-service 下载、续采和导出 Meltwater（融文）舆情及新闻社媒数据。适用于关键词表达式、融文 Explore 保存搜索或 Search ID、事件清单 Excel、原帖与平台/国家筛选、指定日期范围的数据采集和结果核验。
 ---
 
-# Meltwater 数据下载
+# 媒体数据采集
 
 复用用户现有的 `download-service` 采集、认证、分页、断点和导出逻辑，交付满足用户检索范围的实际数据文件。
 
