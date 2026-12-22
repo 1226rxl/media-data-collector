@@ -1,0 +1,17 @@
+playwright>=1.44.0
+pyyaml>=6.0
+httpx>=0.27.0
+loguru>=0.7.0
+python-dotenv>=1.0.0
+fastapi>=0.109.0
+uvicorn[standard]>=0.27.0
+pydantic>=2.5.0
+sqlalchemy>=2.0.0
+psycopg2-binary>=2.9.9
+alembic>=1.13.0
+redis>=5.0.0
+
+# Excel / 表格处理（transfer/transform.py、batch/export.py、batch/jobs.py 直接 import openpyxl）
+openpyxl>=3.1.0
+# storage/writer.py 的 Excel 导出依赖 pandas
+pandas>=2.0.0

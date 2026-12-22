@@ -9,7 +9,7 @@ python download_only.py --search-id '实际ID' --from '2026-11-01 00:00:00' --to
 python download_only.py --mw-operators '"海洋" AND ("合作" OR "治理")' --from '2026-11-01 00:00:00' --to '2026-11-07 23:59:59' --sources 'twitter,news' --countries 'jp,us' --sort relevance --format json --resume
 ```
 
-`实际ID` 需替换为用户提供的真实值，融文 Explore 链接中可从 `searchId` 参数提取。用户未指定 Search ID 时使用现有 `config.yaml` 的配置。全部检索表达式作为一个参数传入。
+`实际ID` 需替换为用户提供的真实值，融文 Explore 链接中可从 `searchId` 参数提取。发布版从 `.env` 的 `MELTWATER_ACCOUNT_ID` 选择账号，并从 `MELTWATER_SEARCH_ID` 读取默认 Search ID。用户也可以直接提供 `--search-id` 覆盖默认值。已有服务按其 `config.yaml` 配置运行。全部检索表达式作为一个参数传入。
 
 | 参数 | 用途 |
 |---|---|

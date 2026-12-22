@@ -1,10 +1,10 @@
 # 独立批量下载
 
-适用于全平台关键词采集和事件清单 Excel。复用仓库 `batch.local`、`batch.cli`、`batch.jobs`、`batch.export`，以及 `README.md` 的独立下载说明。
+适用于全平台关键词采集和事件清单 Excel。复用服务中的 `batch.local`、`batch.cli`、`batch.jobs`、`batch.export`，并参考 Skill 根目录 `README.md` 的安装说明。
 
 ## 本机任务
 
-服务根目录下使用现有 Python 3.11 环境。若环境缺失，再按 `environment.yml` 或 `requirements.lock.txt` 配置，并安装 Playwright Chromium。批量模式要求 Docker Desktop、Postgres、Redis，以及已有的 `.env` 和 `.env.standalone`。后者应指向 `download_standalone_db`、`STANDALONE_MODE=1`、`REDIS_KEY_PREFIX=standalone` 和默认本机 API `127.0.0.1:18001`。
+服务根目录下使用 Python 3.11 环境，优先使用安装器创建的 `.venv`。若环境缺失，可按 `environment.yml` 或 `requirements.lock.txt` 配置，并安装 Playwright Chromium。批量模式要求 Docker Desktop（或 Docker Engine/Compose）、Postgres、Redis，以及已配置的 `.env` 和 `.env.standalone`。发布版需在 `.env` 填写自己的 Account ID 与默认 Search ID。后者的数据库应指向 `download_standalone_db`、`STANDALONE_MODE=1`、`REDIS_KEY_PREFIX=standalone` 和默认本机 API `127.0.0.1:18001`。
 
 ```powershell
 conda activate meltwater-download
@@ -34,16 +34,16 @@ Excel 输入由 `batch.jobs.load_events` 解析，可含多个工作表，每个
 
 Worker 中断后任务没有自动续跑机制。重试时先核对真实的任务状态和已有输出。有失败窗口时针对原条件补采，合并时按 `document_id` 去重；保留旧结果并核验合并后的覆盖和数量。零命中事件通常只有说明，无空 XLSX；需要结合错误字段区分服务异常。
 
-## spider1 远程执行
+## 远程执行
 
-当用户选择在配置好的 spider1 执行时使用。需要已有 SSH 连接且服务器独立 API 和 Worker 正常运行。这些命令会把用户的任务文件或检索参数提交到服务器。
+当用户选择在自己配置好的服务器执行时使用。需要现有 SSH 连接且服务器独立 API 和 Worker 正常运行。将事件表上传到服务器后，在远端服务目录运行以下命令。
 
-```powershell
-.\scripts\standalone.ps1 submit -Excel 'D:\data\事件清单.xlsx'
-.\scripts\standalone.ps1 status -Submission 'out/<提交目录名>'
-.\scripts\standalone.ps1 pull -Submission 'out/<提交目录名>' -ToDir '.\out'
+```bash
+python -m batch.cli submit --excel /path/to/events.xlsx
+python -m batch.cli status --submission 'out/实际提交目录名'
+python -m batch.cli list
 ```
 
-提交会立即返回。保存本次 `SUBMISSION` 路径，定期查询该路径直至终结，再拉取并核验文件。还可用 `list` 查提交列表。脚本默认使用 `%USERPROFILE%\.meltwater-standalone-last.txt` 作为上次任务回执，显式指定本次提交路径可避免混淆。
+提交会立即返回。保存本次 `SUBMISSION` 路径，定期查询该路径直至终结，再通过已配置的 SSH/SCP 拉取并核验文件。如果已有服务提供专用远程提交脚本，可使用它并明确指定本次提交路径。
 
-A11 是现网九平台业务路径，使用独立于本任务的端口 18000、数据库 `download_db`、队列和服务。其接口参见 `API.md` 和 `app/main.py`，按用户明确的 A11 请求使用对应路径。
+A11 是原服务的九平台业务路径，使用独立于本任务的端口 18000、数据库 `download_db`、队列和服务。已有服务的相应接口说明及 `app/main.py` 可作为参考，按用户明确的 A11 请求使用对应路径。

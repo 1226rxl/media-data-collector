@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.env
+.env.standalone
+service-path.txt
+download-service/data/
+download-service/out/
+download-service/outputs/
+*.sqlite
+*.sqlite-*
+*.log
+*.xlsx
+*.jsonl

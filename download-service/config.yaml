@@ -1,0 +1,58 @@
+site:
+  url: "https://app.meltwater.com"
+  login_url: "https://app.meltwater.com/login"
+  feed_url: "https://app.meltwater.com"
+
+auth:
+  username: "${MELTWATER_USERNAME}"
+  password: "${MELTWATER_PASSWORD}"
+  username_selector: "input[type='email'], input[name='email']"
+  password_selector: "input[type='password'], input[name='password']"
+  submit_selector: "button[type='submit']"
+  next_button: "button:has-text('Next'), button:has-text('Continue')"
+  login_button: "button:has-text('Login'), button:has-text('Sign in'), button[type='submit']"
+  success_indicator: "[class*='dashboard'], [class*='home'], [class*='user-menu'], [class*='profile-menu']"
+
+scraper:
+  headless: true
+  search_id: "${MELTWATER_SEARCH_ID}"
+  days_ago: 1
+  scroll_count: 10
+  scroll_delay: 1.5
+  item_selector: ".feed-item"
+  title_selector: ".item-title"
+  content_selector: ".item-content"
+  author_selector: ".item-author"
+  time_selector: ".item-time"
+  link_selector: "a.item-link"
+
+output:
+  dir: "data"
+  format: "json"
+  filename: "meltwater_feed"
+
+worker:
+  poll_interval_seconds: 5
+  task_gap_seconds: 300
+  rate_limit_cooldown_minutes: 30
+  lock_ttl_seconds: 600
+  lock_heartbeat_seconds: 60
+  intercept_wait_seconds: 120
+  day_concurrency: 4
+  transport: http
+  request_interval_seconds: 0.5
+  request_cooldown_seconds: 30
+  page_limit: 250
+  page_limit_fallback: 100
+  split_dense: false  # 仅 sort_by: date 生效，拆出的窗口共用原窗口上限
+  sort_by: relevance
+  sources:
+    - twitter
+    - news
+    - blogs
+    - forums
+    - comments
+    - facebook
+    - instagram
+    - youtube
+    - tiktok
