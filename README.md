@@ -63,6 +63,8 @@ macOS/Linux 对应解释器为 `.venv/bin/python`。批量 Excel 表头示例：
 
 直接下载输出在服务目录的 `data/`；批量结果在 `out/` 下，包含每个事件的 Excel、`说明.txt` 和提交清单。每天最多 10,000 条，达到上限的日期需在交付时标明可能截断。完整的选项、保存搜索筛选注意事项、续采和结果核验见 [直接下载](references/direct.md) 与 [批量下载](references/batch.md)。
 
+Excel 默认按《字段对比》第二列的 51 个字段及其顺序导出。每份表格只写入表头和数据，跳过渲染和样式调整。
+
 ## 离线验证
 
 在服务目录内，用已安装依赖的解释器运行 `python -m pytest tests -q`。测试使用模拟账号及模拟请求，覆盖分页断点、HTTP 传输、批量事件解析、合并导出和可配置的账号 ID，无需连接真实 Meltwater 账户。依赖锁已在 Windows Python 3.11 环境核验；其他系统需要按本机条件安装 Chromium 和依赖。

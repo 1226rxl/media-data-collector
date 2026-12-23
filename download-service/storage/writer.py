@@ -10,6 +10,7 @@ from loguru import logger
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from utils.paths import get_project_root
+from transfer.transform import transform_row, write_excel_rows
 
 
 def _resolve_dir(dirname: str) -> str:
@@ -37,18 +38,9 @@ def save(items: List[Dict[str, Any]], config: dict) -> str:
         _save_json(items, filepath)
     elif fmt == "csv":
         _save_csv(items, filepath)
-    elif fmt == "excel" or fmt == "xlsx":
-        xlsx_path = filepath.replace(f".{fmt}", ".xlsx")
-        _save_excel(items, xlsx_path)
-        filepath = xlsx_path  # 修正为实际扩展名
-
-        # 自动执行格式转换
-        try:
-            from transfer.transform import transform_file
-            transform_name = out_cfg.get("transform_name", "")
-            transform_file(xlsx_path, input_name=transform_name)
-        except Exception as e:
-            logger.warning(f"Auto-transform skipped: {e}")
+    elif fmt in ("excel", "xlsx"):
+        filepath = str(Path(filepath).with_suffix(".xlsx"))
+        _save_excel(items, filepath, transform_name=out_cfg.get("transform_name", ""))
     else:
         raise ValueError(f"Unsupported format: {fmt}")
 
@@ -65,7 +57,7 @@ def save_excel(items: List[Dict[str, Any]], output_dir: str = "data", filename: 
         items: 数据列表
         output_dir: 输出目录
         filename: 文件名（可选，默认自动生成）
-        auto_transform: 是否自动执行格式转换
+        auto_transform: 默认导出标准 51 列，显式传 False 可保留原始字段
         transform_name: 转换时写入 Input Name 列的值
 
     Returns:
@@ -79,18 +71,8 @@ def save_excel(items: List[Dict[str, Any]], output_dir: str = "data", filename: 
         filename = f"meltwater_feed_{timestamp}.xlsx"
 
     filepath = os.path.join(output_dir, filename)
-    _save_excel(items, filepath)
-
+    _save_excel(items, filepath, auto_transform=auto_transform, transform_name=transform_name)
     logger.info(f"Saved {len(items)} items -> {filepath}")
-
-    # 自动执行格式转换
-    if auto_transform:
-        try:
-            from transfer.transform import transform_file
-            transform_file(filepath, input_name=transform_name)
-        except Exception as e:
-            logger.warning(f"Auto-transform skipped: {e}")
-
     return filepath
 
 
@@ -109,21 +91,14 @@ def _save_csv(items: List[Dict[str, Any]], path: str):
         writer.writerows(items)
 
 
-def _save_excel(items: List[Dict[str, Any]], path: str):
-    """保存为Excel文件"""
-    if not items:
+def _save_excel(items: List[Dict[str, Any]], path: str, *,
+                auto_transform: bool = True, transform_name: str = ""):
+    if auto_transform:
+        rows = (transform_row(item, transform_name) for item in items)
+        write_excel_rows(Path(path), rows)
         return
-    
-    try:
-        import pandas as pd
-    except ImportError:
-        logger.error("需要安装pandas库: pip install pandas openpyxl")
-        raise
-    
-    # 转换为DataFrame
-    df = pd.DataFrame(items)
-    
-    # 调整列顺序，把重要的列放在前面
+
+    # 兼容显式请求原始字段的调用方。
     preferred_columns = [
         # 基本标识
         'id', 'document_id', 'external_id',
@@ -151,28 +126,7 @@ def _save_excel(items: List[Dict[str, Any]], path: str):
         # 其他
         'discussion_type', 'is_hosted', 'is_nsfw', 'restriction', 'images', 'links'
     ]
-    existing_columns = [col for col in preferred_columns if col in df.columns]
-    other_columns = [col for col in df.columns if col not in preferred_columns]
-    df = df[existing_columns + other_columns]
-    
-    # 保存为Excel
-    with pd.ExcelWriter(path, engine='openpyxl') as writer:
-        df.to_excel(writer, index=False, sheet_name='Data')
-        
-        # 自动调整列宽
-        worksheet = writer.sheets['Data']
-        from openpyxl.utils import get_column_letter
-        
-        for idx, col in enumerate(df.columns, 1):
-            try:
-                col_str = df[col].fillna("").astype(str)
-                max_length = max(
-                    col_str.apply(len).max(),
-                    len(str(col)),
-                )
-            except Exception:
-                max_length = len(str(col))
-            # 限制最大宽度为100
-            adjusted_width = min(max_length + 2, 100)
-            column_letter = get_column_letter(idx)
-            worksheet.column_dimensions[column_letter].width = adjusted_width
+    fields = dict.fromkeys(key for item in items for key in item)
+    headers = [key for key in preferred_columns if key in fields]
+    headers.extend(key for key in fields if key not in preferred_columns)
+    write_excel_rows(Path(path), items, headers)

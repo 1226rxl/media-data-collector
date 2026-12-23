@@ -4,20 +4,15 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timezone
-from itertools import chain, islice
 from pathlib import Path
 from typing import Any, Iterable, Optional
 from uuid import UUID
 
-import openpyxl
 from loguru import logger
-from openpyxl.styles import Font
-from openpyxl.cell import WriteOnlyCell
-from openpyxl.utils import get_column_letter
 
 from db import documents as doc_repo
 from db import tasks as task_repo
-from transfer.transform import FIELD_MAP, transform_row
+from transfer.transform import EXCEL_HEADERS, transform_row, write_excel_rows
 
 
 def project_root() -> Path:
@@ -76,7 +71,6 @@ def iter_task_documents(task_id: UUID, *, page_size: int = 200):
 
 def write_merged_excel(task_ids: Iterable[UUID], xlsx_path: Path, *, input_name: str) -> int:
     """多个窗口任务去重后写成一个 Excel。0 条时不创建文件。"""
-    headers = [col for col, _, _ in FIELD_MAP]
     seen: set[str] = set()
 
     def rows():
@@ -89,41 +83,7 @@ def write_merged_excel(task_ids: Iterable[UUID], xlsx_path: Path, *, input_name:
                     seen.add(doc_id)
                 yield transform_row(document_to_src_row(doc), input_name=input_name)
 
-    remaining = rows()
-    sample = list(islice(remaining, 99))
-    if not sample:
-        return 0
-
-    xlsx_path.parent.mkdir(parents=True, exist_ok=True)
-    wb = openpyxl.Workbook(write_only=True)
-    row_count = 0
-    sheet = None
-    temporary = xlsx_path.with_suffix(".tmp.xlsx")
-    try:
-        for target in chain(sample, remaining):
-            if row_count % 1_048_575 == 0:
-                sheet_name = "data" if row_count == 0 else f"data{row_count // 1_048_575 + 1}"
-                sheet = wb.create_sheet(sheet_name)
-                for column, header in enumerate(headers, 1):
-                    width = max([len(str(header))] + [
-                        min(len(str(row.get(header))), 40)
-                        for row in sample if row.get(header)
-                    ])
-                    sheet.column_dimensions[get_column_letter(column)].width = min(width + 2, 60)
-                cells = [WriteOnlyCell(sheet, value=header) for header in headers]
-                for cell in cells:
-                    cell.font = Font(bold=True)
-                sheet.append(cells)
-            sheet.append([target.get(header) for header in headers])
-            row_count += 1
-        wb.save(temporary)
-        temporary.replace(xlsx_path)
-    finally:
-        for worksheet in wb.worksheets:
-            if not worksheet.closed:
-                worksheet.close()
-        wb.close()
-        temporary.unlink(missing_ok=True)
+    row_count = write_excel_rows(xlsx_path, rows())
     logger.info(f"批量导出 {row_count} 行 -> {xlsx_path}")
     return row_count
 
@@ -167,7 +127,7 @@ def export_task_files(
         "caller_id": task.caller_id,
         "export_row_count": count,
         "input_name": input_name,
-        "excel_headers": [col for col, _, _ in FIELD_MAP],
+        "excel_headers": list(EXCEL_HEADERS),
         "files": {
             "jsonl": str(jsonl_path) if want_json else None,
             "xlsx": str(base / "result.xlsx") if want_xlsx else None,

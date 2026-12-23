@@ -15,10 +15,12 @@ import argparse
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from tempfile import NamedTemporaryFile
+from typing import Any, Iterable, Optional
 
 import openpyxl
-from openpyxl.utils import get_column_letter
+from openpyxl.cell import WriteOnlyCell
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 
 # ── 字段映射定义 ──
 # 目标列名 → (Meltwater 源字段, 默认值, 转换函数)
@@ -223,80 +225,90 @@ def transform_row(src_row: dict, input_name: str = "") -> dict:
     return result
 
 
+# 《字段对比》Sheet1!B1:B51，顺序与字段转换规则共用同一份定义。
+EXCEL_HEADERS = tuple(name for name, _, _ in FIELD_MAP)
+ROWS_PER_SHEET = 1_048_575  # 预留一行表头
+
+
+def _cell_value(sheet, value):
+    if isinstance(value, (dict, list, tuple)):
+        value = str(value)
+    if isinstance(value, str):
+        value = ILLEGAL_CHARACTERS_RE.sub("", value)
+        # 采集到的文本以等号开头时也应原样保留。
+        if value.startswith("=") or value in openpyxl.cell.cell.ERROR_CODES:
+            cell = WriteOnlyCell(sheet, value=value)
+            cell.data_type = "s"
+            return cell
+    return value
+
+
+def write_excel_rows(path: Path, rows: Iterable[dict], headers=EXCEL_HEADERS) -> int:
+    """仅写入表头和数据。空结果跳过，完整写入后再替换目标文件。"""
+    workbook = openpyxl.Workbook(write_only=True)
+    count = 0
+    try:
+        for row in rows:
+            if count % ROWS_PER_SHEET == 0:
+                number = count // ROWS_PER_SHEET + 1
+                sheet = workbook.create_sheet("data" if number == 1 else f"data{number}")
+                sheet.append(headers)
+            sheet.append([_cell_value(sheet, row.get(name)) for name in headers])
+            count += 1
+        if count:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=path.parent, suffix=".tmp.xlsx", delete=False) as handle:
+                temporary = Path(handle.name)
+            try:
+                workbook.save(temporary)
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    finally:
+        for sheet in workbook.worksheets:
+            if not sheet.closed:
+                sheet.close()
+        workbook.close()
+    return count
+
+
 def transform_file(
     input_path: str,
     output_path: Optional[str] = None,
     input_name: str = "",
 ) -> Path:
-    """转换整个 xlsx 文件。
-
-    Args:
-        input_path: 源 Meltwater xlsx 文件路径
-        output_path: 输出路径；为 None 时自动生成
-        input_name: Input Name 列的值
-
-    Returns:
-        输出文件路径
-    """
+    """手动转换历史原始 Excel，也可为已有标准表更新 Input Name。"""
     src = Path(input_path)
-    if not src.exists():
-        raise FileNotFoundError(f"输入文件不存在: {input_path}")
+    if not src.is_file():
+        raise FileNotFoundError(f"输入文件不存在: {src}")
+    dst = Path(output_path) if output_path else src.parent / "transfer" / f"{src.stem}_transformed.xlsx"
+    workbook = openpyxl.load_workbook(src, read_only=True)
 
-    # 读取源文件
-    wb_src = openpyxl.load_workbook(src)
-    ws_src = wb_src.active
-    src_headers = [cell.value for cell in ws_src[1]]
+    def converted_rows():
+        for sheet in workbook.worksheets:
+            rows = sheet.values
+            headers = next(rows, ())
+            if not headers:
+                continue
+            if headers != EXCEL_HEADERS and sheet != workbook.active:
+                continue
+            for values in rows:
+                row = dict(zip(headers, values))
+                if headers == EXCEL_HEADERS:
+                    if input_name:
+                        row["Input Name"] = input_name
+                    yield row
+                else:
+                    yield transform_row(row, input_name)
 
-    # 构建目标表头
-    target_headers = [col for col, _, _ in FIELD_MAP]
-
-    # 创建目标工作簿
-    wb_out = openpyxl.Workbook()
-    ws_out = wb_out.active
-    ws_out.title = "data"
-
-    # 写入表头
-    for ci, h in enumerate(target_headers, 1):
-        cell = ws_out.cell(row=1, column=ci, value=h)
-        cell.font = openpyxl.styles.Font(bold=True)
-
-    # 写入数据行
-    for ri in range(2, ws_src.max_row + 1):
-        src_row = {}
-        for ci, h in enumerate(src_headers):
-            src_row[h] = ws_src.cell(row=ri, column=ci + 1).value
-
-        target_row = transform_row(src_row, input_name)
-
-        for ci, h in enumerate(target_headers, 1):
-            ws_out.cell(row=ri, column=ci, value=target_row.get(h))
-
-    # 自动列宽（取前 100 行估算）
-    _auto_column_width(ws_out, target_headers)
-
-    # 确定输出路径（默认输出到 data/transfer/）
-    if output_path:
-        dst = Path(output_path)
-    else:
-        transfer_dir = src.parent / "transfer"
-        dst = transfer_dir / f"{src.stem}_transformed.xlsx"
-    dst.parent.mkdir(parents=True, exist_ok=True)
-
-    wb_out.save(dst)
-    print(f"✓ 转换完成: {ws_src.max_row - 1} 行 → {dst}")
+    try:
+        count = write_excel_rows(dst, converted_rows())
+    finally:
+        workbook.close()
+    if not count:
+        raise ValueError("输入文件没有数据行")
+    print(f"✓ 转换完成: {count} 行 → {dst}")
     return dst
-
-
-def _auto_column_width(ws, headers: list):
-    """根据内容自动调整列宽（上限 60，下限 8）。"""
-    sample_rows = min(ws.max_row, 100)
-    for ci, h in enumerate(headers, 1):
-        max_len = len(str(h))
-        for ri in range(2, sample_rows + 1):
-            val = ws.cell(row=ri, column=ci).value
-            if val:
-                max_len = max(max_len, min(len(str(val)), 40))
-        ws.column_dimensions[get_column_letter(ci)].width = min(max_len + 2, 60)
 
 
 def main():

@@ -42,7 +42,7 @@ python download_only.py --mw-operators '"海洋" AND ("合作" OR "治理")' --f
 
 `--resume` 以查询身份 SHA-256 为键，在 `data/resume_<hash>.sqlite` 保存每页与游标，同时使用 `.lock.sqlite` 防止同条件重复运行。断点路径和状态应从日志或库中确认。成功完成导出后清空采集断点，因此完整结果文件须保留。该模式开启严格分页完整性检查，失败应继续原任务而非重新选择条件。
 
-原始 JSON 和 Excel 输出由 `config.yaml` 的 `output.dir`、`output.filename` 和 `output.format` 决定，默认写入 `data/`。`--format json` 实际调用 `storage.writer.save`，须确认配置中的输出格式确为 JSON。Excel 默认自动执行字段转换，目标文件通常位于 `data/transfer/<原文件名>_transformed.xlsx`。如需指定 `Input Name` 或输出位置，可用下列命令明确转换。
+默认输出目录为 `data/`。`--format json` 调用 `storage.writer.save`，须确认配置中的输出格式确为 JSON。Excel 直接写入 `meltwater_feed_<时间戳>.xlsx`，按《字段对比》B1:B51 输出纯数据，跳过渲染和样式设置。`storage.writer.save_excel(items, transform_name=事件名)` 可指定 Input Name。用户明确需要原始字段时传 `auto_transform=False`。下列命令用于手动转换历史原始表。
 
 ```powershell
 python -m transfer.transform 'data/实际原始文件.xlsx' --name '实际事件名' -o 'data/transfer/实际事件名.xlsx'

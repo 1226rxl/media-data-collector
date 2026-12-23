@@ -1,6 +1,8 @@
 """standalone Excel 表头必须等于字段对比.xlsx 第二列（= FIELD_MAP）。"""
 from pathlib import Path
 
+import openpyxl
+
 from transfer.transform import FIELD_MAP
 from batch.export import document_to_src_row, transform_row
 
@@ -27,19 +29,54 @@ class _Doc:
         }
 
 
-def test_field_map_matches_excel_column2_if_present():
-    xlsx = Path(r"d:\WeChat\download\xwechat_files\wxid_7oje4699k45322_e722\msg\file\2026-09\字段对比.xlsx")
-    headers = [c for c, _, _ in FIELD_MAP]
-    assert headers[0] == "Date"
-    assert headers[1] == "Headline"
-    assert headers[-1] == "Document ID"
-    assert len(headers) == 51
-    if xlsx.exists():
-        import openpyxl
+def test_field_map_matches_reference_column_b():
+    expected = (
+        'Date', 'Headline', 'URL', 'Opening Text',
+        'Hit Sentence', 'Source', 'Influencer', 'Country',
+        'Subregion', 'Language', 'Reach', 'Desktop Reach',
+        'Mobile Reach', 'Twitter Social Echo', 'Facebook Social Echo', 'Reddit Social Echo',
+        'National Viewership', 'Engagement', 'AVE', 'Sentiment',
+        'Key Phrases', 'Input Name', 'Keywords', 'Twitter Authority',
+        'Tweet Id', 'Twitter Id', 'Twitter Client', 'Twitter Screen Name',
+        'User Profile Url', 'Twitter Bio', 'Twitter Followers', 'Twitter Following',
+        'Alternate Date Format', 'Time', 'State', 'City',
+        'Social Echo Total', 'Editorial Echo', 'Views', 'Estimated Views',
+        'Likes', 'Replies', 'Retweets', 'Comments',
+        'Shares', 'Reactions', 'Threads', 'Is Verified',
+        'Parent URL', 'Document Tags', 'Document ID',
+    )
+    assert tuple(name for name, _, _ in FIELD_MAP) == expected
 
-        ws = openpyxl.load_workbook(xlsx, data_only=True).active
-        col2 = [r[1].value for r in ws.iter_rows(min_row=1, max_row=55) if r[1].value]
-        assert col2 == headers
+
+def test_direct_excel_is_plain_and_uses_reference_order(tmp_path, monkeypatch):
+    from storage.writer import save, save_excel
+    from transfer import transform
+
+    monkeypatch.setattr(transform, "ROWS_PER_SHEET", 1)
+    items = [{"title": "=example", "published_at": "2026-12-01T10:00:00Z",
+              "document_id": "0001", "tw_likes": 0}, {"title": "second"}]
+    first = save_excel(items, str(tmp_path), transform_name="event")
+    second = save(items, {"output": {"dir": str(tmp_path), "format": "excel",
+                                     "filename": "export", "transform_name": "event"}})
+    assert set(tmp_path.rglob("*.xlsx")) == {Path(first), Path(second)}
+    for output in (first, second):
+        book = openpyxl.load_workbook(output)
+        try:
+            assert book.sheetnames == ["data", "data2"]
+            for sheet in book:
+                assert tuple(next(sheet.values)) == transform.EXCEL_HEADERS
+                assert not sheet.column_dimensions
+                assert not any(cell.has_style for row in sheet for cell in row)
+            row = dict(zip(*book.active.values))
+            assert row["Date"] == "2026-12-01"
+            assert row["Headline"] == "=example"
+            assert book.active["B2"].data_type == "s"
+            assert row["Input Name"] == "event"
+            assert row["Document ID"] == "0001"
+            assert row["Likes"] == 0
+            assert book["data2"]["B2"].value == "second"
+        finally:
+            book.close()
 
 
 def test_transform_row_uses_second_column_headers():
@@ -54,7 +91,6 @@ def test_transform_row_uses_second_column_headers():
 
 
 def test_streamed_export_keeps_headers_rows_and_cross_task_deduplication(tmp_path, monkeypatch):
-    import openpyxl
     from batch import export
 
     consumed = []
@@ -70,12 +106,12 @@ def test_streamed_export_keeps_headers_rows_and_cross_task_deduplication(tmp_pat
     workbook = openpyxl.Workbook
 
     def create_workbook(**kwargs):
-        assert len(consumed) == 99
+        assert not consumed
         assert kwargs["write_only"] is True
         return workbook(**kwargs)
 
     monkeypatch.setattr(export, "iter_task_documents", documents)
-    monkeypatch.setattr(export.openpyxl, "Workbook", create_workbook)
+    monkeypatch.setattr(openpyxl, "Workbook", create_workbook)
     output = tmp_path / "result.xlsx"
     assert export.write_merged_excel(["task1", "task2"], output, input_name="event") == 250
     result = openpyxl.load_workbook(output, read_only=True)
