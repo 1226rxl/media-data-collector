@@ -1,4 +1,4 @@
-"""批量采集：读取 standalone/*.xlsx，结果写入 out/<表名>/<事件名>.xlsx。
+"""批量采集。默认将结果写入项目的 outputs/<批次>/<事件名>.xlsx。
 
 用法（需已启动独立 API 与 Worker）:
   python -m batch.cli run
@@ -22,6 +22,7 @@ load_dotenv(_ROOT / ".env.standalone", override=True)
 
 from app.constants import STANDALONE_CALLER_ID
 from batch.export import write_merged_excel
+from utils.paths import output_root, run_directory
 from batch.jobs import BEIJING, EventJob, external_ref, list_input_excels, load_events, safe_filename, split_windows
 
 
@@ -100,22 +101,20 @@ def _enqueue(client: httpx.Client, api_base: str, api_key: str, jobs: list[Event
     from batch.submission import (
         MANIFEST_NAME,
         NOTE_NAME,
-        allocate_submission_dir,
-        relative_submission,
         render_note,
         submission_folder_name,
         write_manifest,
     )
 
-    out_root.mkdir(parents=True, exist_ok=True)
-    folder = allocate_submission_dir(out_root, submission_folder_name(datetime.now(tz=BEIJING), label))
-    folder.mkdir()
+    folder = run_directory(out_root, submission_folder_name(datetime.now(tz=BEIJING), label))
+    submission_id = uuid4().hex
     created_at = datetime.now(tz=BEIJING).strftime("%Y-%m-%d %H:%M")
     events: list[dict] = []
     for job in jobs:
         windows = []
         for window in split_windows(job.start, job.end):
-            task = _submit_window(client, api_base, api_key, job, window, ref_prefix=folder.name)
+            task = _submit_window(client, api_base, api_key, job, window,
+                                  ref_prefix=f"{submission_id}-{job.row_number}-{len(events)}")
             windows.append(
                 {
                     "task_id": task["id"],
@@ -136,7 +135,7 @@ def _enqueue(client: httpx.Client, api_base: str, api_key: str, jobs: list[Event
                 "windows": windows,
             }
         )
-    manifest = {"id": folder.name, "created_at": created_at, "label": label, "events": events}
+    manifest = {"id": folder.name, "submission_id": submission_id, "created_at": created_at, "label": label, "events": events}
     write_manifest(folder / MANIFEST_NAME, manifest)
     note_events = []
     for event in events:
@@ -150,7 +149,7 @@ def _enqueue(client: httpx.Client, api_base: str, api_key: str, jobs: list[Event
             }
         )
     (folder / NOTE_NAME).write_text(render_note(manifest, note_events), encoding="utf-8")
-    print(f"SUBMISSION={relative_submission(folder, _ROOT)}")
+    print(f"SUBMISSION={folder.resolve()}")
     return folder
 
 
@@ -221,7 +220,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
     import json
     from datetime import date
 
-    out_root = Path(args.out)
+    out_root = output_root(args.out)
     api_base, api_key = _api()
     with httpx.Client(timeout=120.0) as client:
         if args.spec:
@@ -276,7 +275,7 @@ def cmd_submit(args: argparse.Namespace) -> int:
         if not jobs:
             print("没有可提交的事件", file=sys.stderr)
             return 1
-        _enqueue(client, api_base, api_key, jobs, label, out_root)
+        args.submission = _enqueue(client, api_base, api_key, jobs, label, out_root)
     return 0
 
 
@@ -291,7 +290,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_list(args: argparse.Namespace) -> int:
     from batch.submission import MANIFEST_NAME, list_submission_dirs, read_manifest
 
-    out_root = Path(args.out)
+    out_root = output_root(args.out)
     found = list_submission_dirs(out_root)
     if not found:
         print(f"没有提交: {out_root}")
@@ -303,9 +302,7 @@ def cmd_list(args: argparse.Namespace) -> int:
 
 
 def _submission_path(raw: str) -> Path:
-    path = Path(raw)
-    if not path.is_absolute():
-        path = _ROOT / path
+    path = Path(raw).expanduser().resolve()
     if not (path / "submission.json").is_file():
         raise RuntimeError(f"找不到提交目录: {path}")
     return path
@@ -349,17 +346,17 @@ def build_parser() -> argparse.ArgumentParser:
     submit.add_argument("--keyword", help="单任务关键词表达式")
     submit.add_argument("--from", dest="start", help="单任务开始日期 YYYY-MM-DD")
     submit.add_argument("--to", dest="end", help="单任务结束日期 YYYY-MM-DD")
-    submit.add_argument("--out", default=str(_ROOT / "out"))
+    submit.add_argument("--out", default="outputs")
     submit.set_defaults(func=cmd_submit)
     status = sub.add_parser("status", help="查看提交进度；已完成的事件会写出 xlsx")
-    status.add_argument("--submission", required=True, help="提交目录，如 out/20260921-1505-事件名")
+    status.add_argument("--submission", required=True, help="提交目录，如 outputs/20260921-1505-事件名")
     status.set_defaults(func=cmd_status)
     listing = sub.add_parser("list", help="列出最近的提交目录")
-    listing.add_argument("--out", default=str(_ROOT / "out"))
+    listing.add_argument("--out", default="outputs")
     listing.set_defaults(func=cmd_list)
     run = sub.add_parser("run", help="提交输入目录中的全部 xlsx，不等待采集结束")
     run.add_argument("--inbox", default=str(_ROOT / "standalone"))
-    run.add_argument("--out", default=str(_ROOT / "out"))
+    run.add_argument("--out", default="outputs")
     run.set_defaults(func=cmd_run)
     return parser
 

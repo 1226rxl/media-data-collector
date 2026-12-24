@@ -1,89 +1,126 @@
 # Media Data Collector · 媒体数据采集
 
-一个可安装的 Codex Skill，内置 Meltwater（融文）数据下载程序，支持关键词与保存搜索采集、批量事件下载、分页续采、原始 JSON 和标准 51 列 Excel 导出。
+把 Skill 安装一次，在各个研究项目中分别导出融文（Meltwater）数据。支持保存搜索、布尔表达式、日期及平台筛选、断点续采、原始 JSON 和标准 51 列 Excel。仅使用本人有权访问的账号及搜索。仓库不含账号、查询模板、浏览器或采集结果。
 
-## 安装
+## 1. 安装到本机
 
-需要 Python 3.11（推荐）、Git 和可访问的 Meltwater 账号。批量模式另需 Docker Desktop 或 Docker Engine + Compose。直接从 ZIP 解压安装时，无需 Git。
+建议使用 64 位 Python 3.11。安装器最低要求 3.11，锁定依赖以 Windows Python 3.11 为主要测试环境。完整安装需可访问 Python 包源和 Playwright 浏览器下载源。直接下载无需 Docker。批量任务另需 Docker Engine 和 Compose v2，Windows 可使用已启动的 Docker Desktop。macOS 和 Linux 请先确认系统支持对应的 Chromium 及其运行库。
+
+使用发给你的修复版 ZIP 时，先解压到较短的可写路径，打开包含 `install.py`、`SKILL.md` 的目录。使用 Git 时请确认检出的版本同时包含 `run.py` 和 `examples/`。只有已发布该版本的仓库才包含下述新功能。不要把含个人配置的已安装目录发给别人。
+
+**给 Codex 的安装提示词**
+
+> 请使用我提供的 media-data-collector 源码目录或 ZIP，先检查 README.md、install.py 和 run.py，再使用 Python 3.11 执行 install.py --setup，安装到我的全局 Codex skills 目录。已有账号配置和下载结果请保留。使用新安装的 run.py 验证 direct、batch 和 queue 的帮助命令，说明配置文件位置和缺少的条件。由我在本机填写账号信息，请勿索取或展示密码、Token 和密钥。不要自动发起在线采集。以后从当前项目根目录运行，默认保存到该项目的 outputs 文件夹。
+
+**Windows PowerShell**，在解压后的源码根目录执行
+
+```powershell
+py -3.11 install.py --setup
+$codexRoot = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
+$skill = Join-Path $codexRoot "skills/media-data-collector"
+$runner = Join-Path $skill "run.py"
+py -3.11 $runner direct --help
+py -3.11 $runner batch run --help
+py -3.11 $runner queue submit --help
+```
+
+**macOS / Linux**，在源码根目录执行
 
 ```bash
-git clone https://github.com/1226rxl/media-data-collector.git
-cd media-data-collector
-python install.py --setup
+python3.11 install.py --setup
+skill="${CODEX_HOME:-$HOME/.codex}/skills/media-data-collector"
+runner="$skill/run.py"
+python3.11 "$runner" direct --help
+python3.11 "$runner" batch run --help
+python3.11 "$runner" queue submit --help
 ```
 
-`--setup` 会在安装的 `download-service/.venv` 中创建 Python 环境、安装锁定依赖及 Chromium，再检查直接下载命令能否启动。只想安装 Skill 和程序文件时，可先运行 `python install.py`，之后用 `--setup` 补装依赖。Windows 有 Python Launcher 时，可以用 `py -3.11 install.py --setup`。
+没有 `py` 或 `python3.11` 命令时，可用已核对版本的 Python 可执行文件替换。重开 Codex 或开启新会话，确认可识别 `$media-data-collector`。新终端需重新设置上面的路径变量。
 
-安装位置为 `$CODEX_HOME/skills/media-data-collector`，未设置 `CODEX_HOME` 时为 `~/.codex/skills/media-data-collector`。安装器会生成两份本机 `.env` 配置，并自动生成本机数据库密码和 API 密钥。重复运行会更新程序和 Skill 文件，保留已有本机配置、数据和断点。若已经具备配置好的兼容 `download-service`，可以用 `python install.py --service-dir /path/to/service` 让 Skill 优先复用它。
-
-## 首次配置
-
-打开安装位置下的 `download-service/.env`，填写本人有权限使用的账号和搜索信息。
-
-| 变量 | 如何取得 |
+| 选项 | 行为 |
 |---|---|
-| `MELTWATER_USERNAME` | Meltwater 登录账号 |
-| `MELTWATER_PASSWORD` | Meltwater 登录密码 |
-| `MELTWATER_ACCOUNT_ID` | 登录 Explore 后，从本人账号发起的 `.../accounts/<account_id>/msearch` 请求 URL 获取账号 ID，或向账号管理员获取 |
-| `MELTWATER_SEARCH_ID` | 在本人账号创建并保存一个 Explore 搜索，从结果链接的 `searchId` 参数获取 ID |
+| `python install.py` | 只复制文件并初始化本机配置，不安装依赖。可供已有兼容环境使用。 |
+| `--setup` | 创建或修复虚拟环境，安装锁定依赖，执行 pip check，安装 Chromium，检查两种下载入口。 |
+| `--skills-dir <目录>` | 指定 skills 父目录。默认使用 `$CODEX_HOME/skills` 或 `~/.codex/skills`。自定义位置应当能被当前 Codex 发现。 |
+| `--setup --venv-dir <短路径>` | 使用个人专用的虚拟环境目录。首次请选择空目录，重试使用相同参数。 |
+| `--service-dir <已有服务目录>` | 仅用于明确复用自己的兼容服务，生成本机 `service-path.txt`。配置和接口以该服务为准，旧服务可能不支持项目输出。可用 `run.py --bundled direct --help` 临时忽略旧指针。 |
 
-Account ID 和 Search ID 是两个不同的标识。直接下载可以用 `--search-id` 显式指定其他保存搜索；批量关键词采集使用上述默认搜索作为查询模板。首次运行会自动捕获查询模板并缓存在本机。使用包含引号、空格或 `#` 等字符的密码时，应遵循 dotenv 的引号写法。
+常规虚拟环境位于 `download-service/.venv`。Windows 环境路径超过 95 个字符时，自动改用用户主目录下的 `.mdc/<安装目录摘要>`，避免 ensurepip 解包时路径超长。成功后将解释器位置记录在本机 `python-path.txt`。无需激活环境。更新时从新源码重跑原安装命令，保留现有 `.env`、`.env.standalone`、`config.yaml` 和历史任务。自定义环境请保留原参数。安装目录和源码目录应分开。
 
-`.env.example` 和 `.env.standalone.example` 也可以手动复制为对应配置文件。手动配置批量模式时，两份文件的数据库密码需一致，`STANDALONE_DATABASE_URL` 指向独立库 `download_standalone_db`，默认 Postgres 端口 5434、Redis 6380、独立 API 18001。一个本地服务目录及其数据库对应一套配置账号，切换账号时使用独立的服务工作目录和数据库以隔离缓存。
+## 2. 配置自己的账号
 
-## 使用 Codex
+安装后在本机用文本编辑器打开 **安装位置** 的 `download-service/.env`。不要把文件发到聊天、仓库或公共目录。只编辑以下四个键，保留安装器生成的数据库密码和 API 密钥。示例均为合成占位符，不可直接登录。
 
-安装后重新打开 Codex 或开启新对话，直接输入以下内容。
+```dotenv
+MELTWATER_USERNAME='researcher@example.invalid'
+MELTWATER_PASSWORD='<请在本机填写>'
+MELTWATER_ACCOUNT_ID='<本人账号ID>'
+MELTWATER_SEARCH_ID='<本人保存搜索ID>'
+```
 
-> 使用 $media-data-collector，按照我提供的关键词表达式和北京时间日期范围下载数据，并导出标准 51 列 Excel，同时核验实际数量及失败窗口。
+- 账号和密码使用本人获准使用的融文登录信息。包含空格、双引号或 # 时请按 dotenv 语法加引号。企业单点登录、多因素认证或账号权限可能要求人工完成验证，请遵循组织规定。
+- Account ID 可向本机构融文管理员确认。Search ID 可从本人 Explore 保存搜索链接的 `searchId` 参数取得。两者用途不同。直接下载可用 `--search-id` 临时覆盖默认搜索，批量模式需要默认搜索作为模板。
+- 若已设置同名系统环境变量，请检查是否与预期服务配置冲突。不要把其他项目的 `.env` 复制到本服务。
+- 首次安装生成 `.env` 和 `.env.standalone`。批量模式下两份配置中 PostgreSQL 连接密码需要一致，独立库为 `download_standalone_db`。默认端口为 Postgres 5434、Redis 6380、本机独立 API 18001。初次启动需要能获取 Compose 指定的数据库镜像。
 
-也可提交含“事件名称、关键词表达式、时间范围”三列的 Excel，或提供 Explore 保存搜索链接及所需的平台、国家等筛选条件。
+## 3. 在不同项目中调用
 
-## 命令行使用
+在 Codex 中打开目标项目，用自然语言说明范围。例如
 
-进入安装目录内的 `download-service`，激活 `.venv`（或使用对应 Python 解释器）。Windows PowerShell 示例：
+> 使用 $media-data-collector，采集「海洋 AND 教育」，北京时间 2025 年 1 月 1 日至 2 日，全平台，每个事件导出一份标准 51 列 Excel，核验条数和日期覆盖。
+
+也可以在**目标项目根目录**执行下列命令。以下下载命令会访问真实服务，请在本人配置完成并确认采集范围后运行。示例为 PowerShell，其他系统将 `py -3.11 $runner` 换成 `python3.11 "$runner"`。
 
 ```powershell
-cd "$env:USERPROFILE\.codex\skills\media-data-collector\download-service"
-.\.venv\Scripts\python.exe download_only.py --search-id '你的SearchID' --from '2026-11-01 00:00:00' --to '2026-11-07 23:59:59' --format both --resume
+# 默认搜索，完整结束日，导出 Excel 和 JSON
+py -3.11 $runner direct --from '2025-01-01 00:00:00' --to '2025-01-02 23:59:59' --format both --resume
+
+# 自定义目录，严格布尔表达式
+py -3.11 $runner direct --mw-operators '海洋 AND 教育' --from 2025-01-01 --to '2025-01-02 23:59:59' --format excel --out './results'
+
+# 批量模式，可提交单事件或事件清单
+py -3.11 $runner batch run --name '示例甲' --keyword '海洋 AND 教育' --from 2025-01-01 --to 2025-01-02
+py -3.11 $runner batch run --excel './events.xlsx'
+py -3.11 $runner queue list
 ```
 
-启动 Docker Desktop 后，可以执行单事件或批量独立下载。
+可以在命令类型之前指定 `--project-dir <已存在的项目目录>`。例如从其他目录执行 `py -3.11 $runner --project-dir '../项目甲' batch run --excel 'events.xlsx'`。相对输入文件与相对 `--out` 均以选定项目为基准，绝对 `--out` 直接生效。
+
+| 位置 | 保存内容 |
+|---|---|
+| 项目甲/outputs/时间-direct/ | 直接下载的 JSON、Excel，取决于 `--format` |
+| 项目乙/outputs/时间-批次名/ | 事件 Excel、说明.txt、submission.json |
+| 服务/data/账号摘要/ | 查询模板、必要的本机缓存与续采断点，断点同时区分结果根目录 |
+| 服务/data/local_run/ | 本机 API、Worker 运行日志 |
+| 本机独立数据库及 Redis | 批量任务、文档、运行状态与缓存 |
+
+同名任务目录自动加序号。未传项目路径时以进程的当前目录为准，命令行无法推断另一个编辑器窗口中的项目。配置中的 `output.dir` 仍供其他程序接口使用。CLI 交付目录由项目和 `--out` 决定。REST 服务和原有第三方服务有各自的输出规则。请将项目的 `outputs/` 和自定义结果目录加入项目自身的忽略清单。
+
+**项目分目录只隔离交付文件。** 同一服务的批量任务共用数据库和工作进程。不同用户或不同账号应使用独立服务、系统用户和数据库。共用主机时请另外区分 Compose 项目名、数据卷及端口。不要在同一套运行中的服务里轮换多人的登录信息。
+
+## 4. 离线样例与验收
+
+[合成清单](examples/events.csv) 展示「事件名称、关键词表达式、时间范围」三列。批量入口读取 XLSX。可用装好依赖的解释器在目标项目中生成样例，无需登录。脚本拒绝覆盖同名文件。
 
 ```powershell
-.\.venv\Scripts\python.exe -m batch.local run --name '示例事件' --keyword '海洋 AND 合作' --from 2026-11-01 --to 2026-11-07
-.\.venv\Scripts\python.exe -m batch.local run --excel '事件清单.xlsx'
+$python = (Get-Content -LiteralPath (Join-Path $skill "python-path.txt") -Raw -Encoding utf8).Trim()
+& $python (Join-Path $skill "examples/make_events.py")
 ```
 
-macOS/Linux 对应解释器为 `.venv/bin/python`。批量 Excel 表头示例：
+macOS / Linux 可使用 `"$(cat "$skill/python-path.txt")" "$skill/examples/make_events.py"`。也可将 CSV 在表格软件中另存为 XLSX。使用含测试依赖的解释器在**干净的源码副本**运行 `python -m pytest -q tests download-service/tests`。离线测试覆盖模拟采集、配置、分页、续采、跨项目输出、导出和安装重试。通过并不代表账号权限已验证。
 
-| 事件名称 | 关键词表达式 | 时间范围 |
-|---|---|---|
-| 示例事件 | 海洋 AND 合作 | 2026-11-01 至 2026-11-07 |
+首次在线验收建议使用属于自己的小范围保存搜索，先取一天，核对文件可读性、Date 至 Document ID 的 51 列、文档 ID、日期和条数。每个北京时间自然日最多 10,000 条，触顶须标记可能截断。零命中可能不生成表格，批量任务请查看说明和窗口状态。详细参数见[直接下载](references/direct.md)和[批量下载](references/batch.md)。
 
-直接下载输出在服务目录的 `data/`；批量结果在 `out/` 下，包含每个事件的 Excel、`说明.txt` 和提交清单。每天最多 10,000 条，达到上限的日期需在交付时标明可能截断。完整的选项、保存搜索筛选注意事项、续采和结果核验见 [直接下载](references/direct.md) 与 [批量下载](references/batch.md)。
+## 5. 常见问题
 
-Excel 默认按《字段对比》第二列的 51 个字段及其顺序导出。每份表格只写入表头和数据，跳过渲染和样式调整。
-
-## 离线验证
-
-在服务目录内，用已安装依赖的解释器运行 `python -m pytest tests -q`。测试使用模拟账号及模拟请求，覆盖分页断点、HTTP 传输、批量事件解析、合并导出和可配置的账号 ID，无需连接真实 Meltwater 账户。依赖锁已在 Windows Python 3.11 环境核验；其他系统需要按本机条件安装 Chromium 和依赖。
-
-## 项目结构
-
-```text
-media-data-collector/
-├── SKILL.md                 Codex Skill 入口
-├── agents/openai.yaml       Skill 界面配置
-├── references/             下载及结果核验操作说明
-├── install.py              安装 Skill、程序和运行环境
-└── download-service/       下载程序、依赖及配置模板
-    ├── download_only.py     直接采集
-    ├── batch/               批量采集与合并导出
-    ├── scraper/             认证、分页及断点
-    ├── transfer/            51 列 Excel 格式转换
-    ├── .env.example         本机配置模板
-    └── tests/               离线回归测试
-```
-
-本发布包包含程序及空白账号配置模板。请在本人本地配置实际凭据，`.env`、Token 缓存、数据文件和采集结果已加入 Git 忽略规则。
+| 现象 | 处理 |
+|---|---|
+| 找不到 Skill | 检查安装位置、CODEX_HOME 和 SKILL.md，开启新会话。确认使用的是带 run.py 的版本。 |
+| Windows 报路径过长或 ensurepip 失败 | 缩短源码和安装路径。可用 `py -3.11 install.py --setup --venv-dir "$HOME/.mdc/env1"`。无需修改系统安全或长路径设置。 |
+| 安装中断、pip 不存在或依赖不完整 | 重跑相同的 `--setup` 命令，安装器检查解释器及 pip 后再补齐依赖。若原环境损坏，另选空目录，不要删除已有数据。 |
+| 找不到依赖包或 Chromium | 确认 Python 版本、网络、包源和组织代理配置。安装与运行应使用同一系统用户及相同的 PLAYWRIGHT_BROWSERS_PATH。不要停用证书校验。 |
+| 登录失败或保存搜索不可用 | 本机确认四项配置、账号权限及搜索归属。登录受阻请联系管理员，避免重复尝试。切换搜索模板时可用 `--auto-intercept`。 |
+| 批量模式连接失败 | 确认 Docker、Compose、端口、数据库连接串和密码。若仅恢复了一份配置，手工对齐两份文件的数据库密码。旧数据卷沿用原密码。调整端口时同步修改 URL 与端口变量。 |
+| 文件出现在意外位置 | 核对启动目录、`--project-dir`、`--out` 和启动日志中的 OUTPUT / SUBMISSION。检查有无旧的 service-path.txt 指向其他服务。 |
+| 续采没有命中 | 确保账号、查询、日期、模板和输出根目录一致。新版隔离缓存后不自动复用旧版未分账号的断点。升级前先完成历史任务或保留旧环境。 |
+| 要重新分发 | 使用干净源码包。不要打包已安装目录、个人配置、python-path.txt、service-path.txt、缓存、日志、数据或数据库卷。 |

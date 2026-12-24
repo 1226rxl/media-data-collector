@@ -18,7 +18,7 @@ import json
 from contextlib import AsyncExitStack
 from hashlib import sha256
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from dotenv import load_dotenv
 from loguru import logger
 
@@ -37,7 +37,7 @@ from scraper.runtime import open_api_client
 from storage.writer import save, save_excel
 from main import load_config
 from utils.helpers import parse_date, split_date_range_by_day, pick_replayable_msearch_body, DAILY_CAP
-from utils.paths import get_data_path
+from utils.paths import get_data_path, output_root, run_directory
 
 
 async def intercept_search_query(session: BrowserSession, search_id: str) -> bool:
@@ -116,6 +116,7 @@ async def download_data(
     resume: bool = False,
     split_dense: bool = False,
     day_concurrency: int = None,
+    out: str = None,
 ):
     """
     仅下载数据，不进行AI分析
@@ -133,6 +134,7 @@ async def download_data(
         mw_operators: 融文UI语法严格模式表达式（与 keywords 互斥）
     """
     config = load_config()
+    destination = output_root(out)
     worker_cfg = config.get("worker", {})
     concurrency = resolve_day_concurrency(
         day_concurrency if day_concurrency is not None else worker_cfg.get("day_concurrency", 4)
@@ -150,12 +152,17 @@ async def download_data(
         raise ValueError("请配置 MELTWATER_SEARCH_ID，或提供 --search-id")
     if not os.environ.get("MELTWATER_ACCOUNT_ID", "").strip():
         raise ValueError("请在 .env 配置 MELTWATER_ACCOUNT_ID")
+    if "auth" in config and not all(config["auth"].get(k) for k in ("username", "password")):
+        raise ValueError("请在服务 .env 中设置 MELTWATER_USERNAME 和 MELTWATER_PASSWORD")
     
     # 设置默认日期范围：今日 00:00 到 23:59（北京时间）
+    today = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
     if from_date is None:
-        from_date = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+        from_date = today.replace(hour=0, minute=0, second=0, microsecond=0)
     if to_date is None:
-        to_date = datetime.now().replace(hour=23, minute=59, second=59, microsecond=0)
+        to_date = today.replace(hour=23, minute=59, second=59, microsecond=0)
+    if from_date > to_date:
+        raise ValueError("开始日期晚于结束日期")
     
     logger.info(f"下载参数:")
     logger.info(f"  Search ID: {search_id}")
@@ -202,7 +209,7 @@ async def download_data(
             intercept_ok = await intercept_search_query(session, search_id)
             if not intercept_ok:
                 logger.error("❌ 拦截查询配置失败")
-                logger.error("   请检查 search_id 是否正确，或手动运行: python test_intercept_api.py")
+                logger.error("请确认保存搜索可用且当前账号有权访问，再用 --auto-intercept 重试")
                 sys.exit(1)
             logger.info("")
         else:
@@ -249,7 +256,8 @@ async def download_data(
         checkpoint = None
         if resume:
             identity = json.dumps(
-                [1, config.get("auth", {}).get("username"), search_id,
+                [2, str(destination), os.environ.get("MELTWATER_ACCOUNT_ID"),
+                 config.get("auth", {}).get("username"), search_id,
                  from_date.isoformat(), to_date.isoformat(), keywords, mw_operators,
                  source_list, country_list, sort_by, split_dense, custom_query],
                 sort_keys=True, ensure_ascii=False,
@@ -283,6 +291,11 @@ async def download_data(
         
         # 保存数据
         output_files = []
+        folder = run_directory(destination, datetime.now().strftime("%Y%m%d-%H%M%S-direct"))
+        output = dict(config.get("output", {}), dir=str(folder), format="json")
+        output["filename"] = Path(output.get("filename") or "meltwater_feed").name
+        config = dict(config, output=output)
+        logger.info(f"OUTPUT={folder}")
         
         if output_format in ["json", "both"]:
             logger.info("正在保存 JSON 文件...")
@@ -410,6 +423,7 @@ def main():
         help="排序方式（默认：reach）。可选: reach, date, relevance, engagement, social_echo, views, sentiment"
     )
 
+    parser.add_argument("--out", help="结果根目录，默认当前项目的 outputs/")
     parser.add_argument("--resume", action="store_true", help="保存分页进度，使用相同检索条件重新运行可续采")
     parser.add_argument("--split-dense", action="store_true", help="按时间排序时，对高命中且未超额的查询窗试用串行拆窗")
     parser.add_argument("--page-size", type=int, choices=[100, 125, 250, 400], default=None,
@@ -456,6 +470,7 @@ def main():
             resume=args.resume,
             split_dense=args.split_dense,
             day_concurrency=args.day_concurrency,
+            out=args.out,
         ))
         return 0
     except KeyboardInterrupt:

@@ -1,7 +1,6 @@
 services:
   db:
     image: postgres:16-alpine
-    container_name: meltwater_pg
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-download_db}
@@ -19,7 +18,6 @@ services:
 
   redis:
     image: redis:7-alpine
-    container_name: meltwater_redis
     restart: unless-stopped
     ports:
       - "127.0.0.1:${REDIS_PORT:-6380}:6379"

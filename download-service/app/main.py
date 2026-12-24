@@ -43,7 +43,7 @@ from db import stats as stats_repo
 from db import tasks as task_repo
 from db.models import TaskStatus
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 _SERVICE_NAME = "download-api-standalone" if is_standalone_mode() else "download-api"
 

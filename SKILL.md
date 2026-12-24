@@ -10,21 +10,21 @@ description: 使用随 Skill 发布的 download-service 或已有兼容服务，
 ## 确定任务及入口
 
 1. 从用户消息、链接或事件清单中提取事件名称、关键词表达式或 Search ID、开始和结束时间、输出格式以及指定筛选（平台、国家、语言、原帖等）。沿用已给出的条件。仅在关键信息无法推断时询问用户。
-2. 查找服务根目录，以同时存在 `download_only.py`、`batch/local.py`、`scraper/api_client.py` 和 `config.yaml` 为准。优先使用用户指定的服务路径或 Skill 同级 `service-path.txt` 指向的已配置服务，其次使用 Skill 目录下的 `download-service/`，也可识别当前工作区中的已有服务。进入所选服务目录，查看当前相关源码和命令帮助。
+2. 在切换目录前记录用户当前项目根目录的绝对路径。默认使用本 Skill 同级的 `run.py` 和内置 `download-service/`。仅在用户明确指定兼容服务或设置本机 `service-path.txt` 时使用外部服务。不要搜索其他项目的账号配置。服务目录应含 `download_only.py`、`batch/local.py`、`scraper/api_client.py` 和 `config.yaml`。
 3. 按任务选择入口，具体参数见对应参考文件。
 
-   - 普通关键词单事件、多事件 Excel、全平台 51 列 Excel，选 `python -m batch.local run`，阅读 [独立批量下载](references/batch.md)。
-   - Search ID、融文严格布尔语法、精确时段、平台/国家筛选或原始 JSON，选 `python download_only.py`，阅读 [直接下载及保存搜索](references/direct.md)。
+   - 普通关键词单事件、多事件 Excel、全平台 51 列 Excel，选 `python <Skill目录>/run.py --project-dir <项目根目录> batch run`，阅读 [独立批量下载](references/batch.md)。
+   - Search ID、融文严格布尔语法、精确时段、平台/国家筛选或原始 JSON，选 `python <Skill目录>/run.py --project-dir <项目根目录> direct`，阅读 [直接下载及保存搜索](references/direct.md)。
    - 用户要求在自己已配置的远程服务器持续采集时，使用远端独立服务的 `batch.cli`；已有环境如提供 `scripts/standalone.ps1` 也可复用，阅读 [独立批量下载](references/batch.md) 中的远程模式。
    - 需要忠实复现保存搜索中的特殊过滤、指定语言或仅原帖，先按 [直接下载及保存搜索](references/direct.md) 验证查询能力。普通 CLI 会调整模板过滤条件，执行前确认实际查询范围。
 
 ## 采集及续采
 
-- 优先使用服务目录内的 `.venv`（Windows 为 `.venv/Scripts/python.exe`，macOS/Linux 为 `.venv/bin/python`）或现有 `meltwater-download`（Python 3.11）环境。首次安装与配置见同级 [README.md](README.md)。认证复用服务 `.env`、`BrowserSession` 和 `ensure_token()`；检查变量是否存在即可，避免泄露凭据值、API 密钥和 Token。发布版需配置自己的 `MELTWATER_ACCOUNT_ID`，并设置 `MELTWATER_SEARCH_ID` 或在直接下载时提供 `--search-id`。
+- 用 Python 3.11 运行 `run.py`，它会选择安装器记录的本机解释器或服务虚拟环境。首次安装与配置见同级 [README.md](README.md)。认证复用服务 `.env`、`BrowserSession` 和 `ensure_token()`；检查变量是否存在即可，避免泄露凭据值、API 密钥和 Token。发布版需配置自己的 `MELTWATER_ACCOUNT_ID`，并设置 `MELTWATER_SEARCH_ID` 或在直接下载时提供 `--search-id`。
 - 日期默认按照北京时间 UTC+8。若用户给的是完整日期区间，直接 CLI 的结束日显式写 `23:59:59`，批量入口自动覆盖完整结束日。调用现有 API 时由客户端统一转换时区。
 - 现行 `DAILY_CAP=10000`，每个北京时间日历日共享上限。长日期范围自动按天采集，批量 API 任务另按最多 30 个自然日分窗。达到上限时标记该日可能截断，真实命中总量须另有 API 返回支持。
 - 默认 HTTP 传输、最多 4 天并发、每页 250 条、失败回退 100 条。沿用客户端限流与重试策略。避免同账号多进程重复登录或高强度并行采集。
-- 采集前创建或选择本次结果目录。直接 CLI 启用 `--resume` 保留 SQLite 分页断点，使用原条件重跑才能续采。批量模式记录 `SUBMISSION` 路径和任务 ID，先查询已有任务再决定补采。
+- 先确定结果根目录。用户指定路径时传 `--out`，否则使用调用项目的 `outputs/`。保留项目绝对路径，路径含空格时整体引用。不能确定项目时先确认目标，勿默认写入安装目录。外部旧版服务需先检查命令帮助，缺少 `--out` 时将本次结果复制到目标目录并核验，禁止修改共享配置。自定义脚本也须传入目标目录。直接 CLI 启用 `--resume` 保留 SQLite 分页断点，使用原条件重跑才能续采。批量模式记录 `SUBMISSION` 路径和任务 ID，先查询已有任务再决定补采。
 - 下载耗时较长时持续跟踪进度，查看运行日志和实际进程状态。等待登录、查询模板拦截和导出完成。遇到可恢复的失败，按原查询条件续采未完成部分。持续认证失败、反复限流或不可恢复的数据校验失败时保留断点和日志并说明原因。
 
 ## 验证和交付
@@ -35,4 +35,4 @@ description: 使用随 Skill 发布的 download-service 或已有兼容服务，
 - 下载后跳过表格渲染、截图、预览和样式美化。只写入表头和数据，沿用默认字体与列宽。直接回读文件核验数据与列序。
 - 检查实际输出路径、可读性、记录数、日期覆盖、唯一文档 ID，以及用户指定的平台、国家、语言和原帖筛选。Excel 用 `openpyxl` 流式读取各工作表核对实际数据行数和表头；含多表时逐表统计，排除表头。原始数据可按 `document_id` 核对，缺失 ID 的记录单独处理。
 - 结合每日分页进度、API `total`（若取得）、上限和异常日志判断完整性。区分成功导出、零命中、超限截断、失败及部分成功。批量 `说明.txt` 的条数可能与去重后的 Excel 行数不同，实际行数作为交付数量，说明差异。
-- 保留原始结果、任务输入和必要断点，按用户指定的目录与文件名交付所需格式；无指定时沿用服务输出目录和文件名。交付时提供文件链接、采集范围、实际记录数和已知缺口。仅在用户额外要求时进行舆情分析。
+- 保留原始结果、任务输入和必要断点，按用户指定的目录与文件名交付所需格式；无指定时交付到当前项目的 `outputs/` 独立任务目录。只交付本次任务允许的文件，不复制 `.env`、认证缓存或调试日志。交付时提供文件链接、采集范围、实际记录数和已知缺口。仅在用户额外要求时进行舆情分析。

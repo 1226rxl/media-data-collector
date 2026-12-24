@@ -2,25 +2,25 @@
 
 ## 常用命令
 
-在服务根目录运行（如 conda 命令不可用，直接使用已存在环境的 Python 解释器）。
+在目标项目根目录执行。以下 `$runner` 为 README.md 配置的 `run.py` 绝对路径。
 
 ```powershell
-python download_only.py --search-id '实际ID' --from '2026-11-01 00:00:00' --to '2026-11-07 23:59:59' --format both --resume
-python download_only.py --mw-operators '"海洋" AND ("合作" OR "治理")' --from '2026-11-01 00:00:00' --to '2026-11-07 23:59:59' --sources 'twitter,news' --countries 'jp,us' --sort relevance --format json --resume
+python $runner direct --search-id '实际ID' --from '2026-11-01 00:00:00' --to '2026-11-07 23:59:59' --format both --resume
+python $runner direct --mw-operators '"海洋" AND ("合作" OR "治理")' --from '2026-11-01 00:00:00' --to '2026-11-07 23:59:59' --sources 'twitter,news' --countries 'jp,us' --sort relevance --format json --resume
 ```
 
 `实际ID` 需替换为用户提供的真实值，融文 Explore 链接中可从 `searchId` 参数提取。发布版从 `.env` 的 `MELTWATER_ACCOUNT_ID` 选择账号，并从 `MELTWATER_SEARCH_ID` 读取默认 Search ID。用户也可以直接提供 `--search-id` 覆盖默认值。已有服务按其 `config.yaml` 配置运行。全部检索表达式作为一个参数传入。
 
 | 参数 | 用途 |
 |---|---|
-| `--search-id` | 保存搜索 ID，复用 `data/intercepted_msearch_<id>.json` |
+| `--search-id` | 保存搜索 ID，复用 `data/<账号摘要>/intercepted_msearch_<id>.json` |
 | `--keywords` | 宽松布尔语法，运算符大小写不敏感，逗号等于 OR |
 | `--mw-operators` | 严格语法，仅大写 `AND/OR/NOT` 为运算符，逗号忽略；与 `--keywords` 互斥 |
 | `--from` / `--to` | 北京时间，日期字符串单独解析为当天 00:00:00，故完整结束日需要显式时间 |
 | `--sources` / `--countries` | 逗号分隔的平台键和国家 ISO 代码，例如 `twitter,youtube`、`cn,jp` |
 | `--format` | `json`、`excel`、`both`，默认 `both` |
 | `--sort` | `date`、`relevance`、`reach`、`engagement`、`social_echo`、`views`、`sentiment`。当前 CLI 代码实际默认 `date` |
-| `--resume` | 使用 SQLite 分页断点，重试时保持账号、ID、日期范围、表达式、筛选、排序、拆窗方式、查询模板一致 |
+| `--resume` | 使用 SQLite 分页断点，重试时保持输出根目录、账号、ID、日期范围、表达式、筛选、排序、拆窗方式、查询模板一致 |
 | `--auto-intercept` | 强制重新拦截模板，模板不存在时本来就会自动拦截 |
 | `--page-size` / `--day-concurrency` | 页大小可用 100、125、250、400；跨日并发 1–4，通常沿用配置 |
 | `--split-dense` | 日期排序下，对高密度且未超上限的查询窗拆分，子窗共享原日预算 |
@@ -40,9 +40,9 @@ python download_only.py --mw-operators '"海洋" AND ("合作" OR "治理")' --f
 
 登录由 `BrowserSession` 完成。短时 Token 通过 `ensure_token()` 验证刷新。当前默认每任务最多 4 个在途 HTTP 请求、起始间隔 0.5 秒，403/429 等限流触发共享至少 30 秒冷却。保持既有策略，避免连续重复登录。
 
-`--resume` 以查询身份 SHA-256 为键，在 `data/resume_<hash>.sqlite` 保存每页与游标，同时使用 `.lock.sqlite` 防止同条件重复运行。断点路径和状态应从日志或库中确认。成功完成导出后清空采集断点，因此完整结果文件须保留。该模式开启严格分页完整性检查，失败应继续原任务而非重新选择条件。
+`--resume` 以查询身份 SHA-256 为键，在 `data/<账号摘要>/resume_<hash>.sqlite` 保存每页与游标，同时使用 `.lock.sqlite` 防止同条件重复运行。断点路径和状态应从日志或库中确认。成功完成导出后清空采集断点，因此完整结果文件须保留。该模式开启严格分页完整性检查，失败应继续原任务而非重新选择条件。
 
-默认输出目录为 `data/`。`--format json` 调用 `storage.writer.save`，须确认配置中的输出格式确为 JSON。Excel 直接写入 `meltwater_feed_<时间戳>.xlsx`，按《字段对比》B1:B51 输出纯数据，跳过渲染和样式设置。`storage.writer.save_excel(items, transform_name=事件名)` 可指定 Input Name。用户明确需要原始字段时传 `auto_transform=False`。下列命令用于手动转换历史原始表。
+默认输出到调用项目的 `outputs/<时间>-direct/`。可用 `--out` 指定其他结果根目录。`--format json` 强制按 JSON 写出，Excel 写入 `meltwater_feed_<时间戳>.xlsx`，按《字段对比》B1:B51 输出纯数据，跳过渲染和样式设置。`storage.writer.save_excel(items, transform_name=事件名)` 可指定 Input Name。用户明确需要原始字段时传 `auto_transform=False`。下列命令在服务目录内执行，用于手动转换历史原始表，输入输出应替换为本项目的实际路径。
 
 ```powershell
 python -m transfer.transform 'data/实际原始文件.xlsx' --name '实际事件名' -o 'data/transfer/实际事件名.xlsx'

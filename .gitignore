@@ -5,6 +5,16 @@ __pycache__/
 .env
 .env.standalone
 service-path.txt
+python-path.txt
+.env.*
+!.env.example
+!.env.standalone.example
+outputs/
+*.sqlite3
+*.zip
+*.pem
+*.key
+.mdc-venv
 download-service/data/
 download-service/out/
 download-service/outputs/

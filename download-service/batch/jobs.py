@@ -46,7 +46,10 @@ class Window:
 def safe_filename(name: str, *, limit: int = 80) -> str:
     text = _BAD_NAME.sub("_", str(name)).strip().strip(".")
     text = re.sub(r"\s+", " ", text)
-    return (text or "event")[:limit]
+    text = (text or "event")[:limit].rstrip(". ")
+    if re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)", text, re.I):
+        text = "_" + text[:limit - 1]
+    return text or "event"
 
 
 def parse_time_range(raw: object) -> tuple[date, date]:
@@ -113,7 +116,7 @@ def _header_map(row: tuple) -> dict[str, int] | None:
 def load_events(path: Path) -> list[EventJob]:
     wb = load_workbook(path, data_only=True, read_only=True)
     jobs: list[EventJob] = []
-    seen_names: dict[str, int] = {}
+    seen_names: set[str] = set()
     try:
         for ws in wb.worksheets:
             rows = ws.iter_rows(values_only=True)
@@ -136,9 +139,13 @@ def load_events(path: Path) -> list[EventJob]:
                     raise ValueError(f"{path.name} 第 {offset} 行缺少事件名称、关键词或时间范围")
                 start, end = parse_time_range(span)
                 stem = safe_filename(name)
-                seen_names[stem] = seen_names.get(stem, 0) + 1
-                count = seen_names[stem]
-                output_stem = stem if count == 1 else safe_filename(f"{stem}-{count}")
+                output_stem = stem
+                count = 1
+                while output_stem.casefold() in seen_names:
+                    count += 1
+                    suffix = f"-{count}"
+                    output_stem = stem[:80 - len(suffix)] + suffix
+                seen_names.add(output_stem.casefold())
                 jobs.append(
                     EventJob(
                         excel_stem=path.stem,

@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from sqlalchemy import engine_from_config, pool
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"))
 
 from db.models import Base  # noqa: E402
 
@@ -21,7 +21,7 @@ target_metadata = Base.metadata
 def get_url() -> str:
     return os.environ.get(
         "DATABASE_URL",
-        "postgresql+psycopg2://download:download_dev_password@localhost:5434/download_db",
+        "postgresql+psycopg2://localhost:5434/download_db",
     )
 
 

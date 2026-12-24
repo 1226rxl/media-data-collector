@@ -16,11 +16,11 @@ from contextlib import AsyncExitStack
 
 from fastapi import FastAPI, BackgroundTasks, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from loguru import logger
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 # 导入现有模块
 from scraper.browser import BrowserSession
@@ -61,8 +61,8 @@ class DownloadRequest(BaseModel):
     keywords: Optional[str] = Field(None, description="搜索关键词（宽松模式，运算符大小写不敏感，逗号等同OR），与 mw_operators 互斥")
     mw_operators: Optional[str] = Field(None, description="融文UI语法严格模式表达式（仅大写 AND/OR/NOT 是运算符），与 keywords 互斥")
 
-    class Config:
-        json_schema_extra = {
+    model_config = ConfigDict(
+        json_schema_extra={
             "example": {
                 "search_id": "YOUR_SEARCH_ID",
                 "from_date": "2026-05-18 00:00",
@@ -72,6 +72,7 @@ class DownloadRequest(BaseModel):
                 "keywords": "AI,人工智能,machine learning"
             }
         }
+    )
 
 # 响应模型
 class TaskResponse(BaseModel):

@@ -28,7 +28,7 @@ def _admin_url(database_url: str) -> str:
 def main() -> int:
     standalone_url = os.environ.get("STANDALONE_DATABASE_URL") or os.environ.get(
         "DATABASE_URL",
-        "postgresql+psycopg2://download:download_dev_password@127.0.0.1:5434/download_standalone_db",
+        "postgresql+psycopg2://127.0.0.1:5434/download_standalone_db",
     )
     if "download_db" in standalone_url and "standalone" not in standalone_url:
         standalone_url = standalone_url.replace("download_db", "download_standalone_db")

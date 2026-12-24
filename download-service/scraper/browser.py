@@ -9,7 +9,6 @@ from loguru import logger
 
 # 添加项目根目录到Python路径
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from utils.paths import get_data_path
 
 
 class BrowserSession:
@@ -46,7 +45,6 @@ class BrowserSession:
 
         # 拦截 API token 响应（逻辑抽到 _handle_token_response / pick_token，便于单测）
         self.page.on("response", self._handle_token_response)
-        self.page.on("console", lambda msg: logger.debug(f"Browser: {msg.text}"))
         self.page.on("requestfailed", lambda _req: logger.debug("Browser request failed"))
 
         logger.info("Browser started")
@@ -159,9 +157,6 @@ class BrowserSession:
 
         await asyncio.sleep(3)
 
-        await self.page.screenshot(path=str(get_data_path("login_page.png")))
-        logger.info("Screenshot saved")
-
         page = self.page
         username_sel = auth.get("username_selector", "input[type='email']")
         password_sel = auth.get("password_selector", "input[type='password']")
@@ -183,9 +178,6 @@ class BrowserSession:
 
             await self.page.keyboard.press("Enter")
             await asyncio.sleep(3)
-
-        await self.page.screenshot(path=str(get_data_path("after_email.png")))
-        logger.info("Screenshot saved after email step")
 
         logger.info("Step 2: Checking URL and looking for password field...")
         current_url = page.url
@@ -213,25 +205,6 @@ class BrowserSession:
             logger.warning(f"Password entry or submission did not complete: {type(error).__name__}")
 
         await asyncio.sleep(3)
-        try:
-            await self.page.screenshot(path=str(get_data_path("after_submit.png")))
-        except Exception:
-            pass  # 页面可能正在跳转，截图非必需
-
-        # 保存页面HTML用于调试
-        try:
-            if logger.level("DEBUG").no <= logger._core.min_level:
-                content = await self.page.content()
-                with open(get_data_path("after_submit.html"), "w") as f:
-                    f.write(content)
-        except Exception as e:
-            logger.warning(f"Could not save page content: {e}")
-
-        try:
-            await self.page.screenshot(path=str(get_data_path("after_login.png")))
-        except Exception:
-            pass
-
         try:
             # 等待重定向到主页
             await self.page.wait_for_url("**/home**", timeout=15000)

@@ -1,4 +1,4 @@
-"""本机一键独立下载：自己起库/API/Worker，下完写出 out，再关掉本命令拉起的进程。
+"""本机独立下载。按需启动库、API 和 Worker，交付到项目的 outputs 目录。
 
 用法:
   python -m batch.local run --excel 表.xlsx
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import httpx
 from dotenv import dotenv_values, load_dotenv
@@ -25,7 +26,7 @@ load_dotenv(_ROOT / ".env")
 load_dotenv(_ROOT / ".env.standalone", override=True)
 
 from batch import cli as batch_cli
-from batch.submission import MANIFEST_NAME
+from utils.paths import output_root
 
 
 def _standalone_env() -> dict[str, str]:
@@ -45,8 +46,15 @@ def _standalone_env() -> dict[str, str]:
     env["STANDALONE_DATABASE_URL"] = url
     env["STANDALONE_MODE"] = "1"
     env["REDIS_KEY_PREFIX"] = "standalone"
-    env["API_PORT"] = "18001"
-    env["STANDALONE_API_BASE"] = env.get("STANDALONE_API_BASE") or "http://127.0.0.1:18001"
+    api_base = env.get("STANDALONE_API_BASE") or "http://127.0.0.1:18001"
+    parsed = urlparse(api_base)
+    if parsed.scheme != "http" or parsed.hostname not in {"localhost", "127.0.0.1"} or not parsed.port:
+        raise RuntimeError("本机批量模式需要明确的本地 HTTP 端口，远程服务请使用 batch.cli")
+    if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
+        raise RuntimeError("STANDALONE_API_BASE 仅填写本机 HTTP 地址与端口")
+    env["API_PORT"] = str(parsed.port)
+    env["STANDALONE_API_BASE"] = api_base
+    env["PYTHONUTF8"] = "1"
     if not (env.get("STANDALONE_API_KEY") or env.get("DOWNLOAD_API_KEY")):
         raise RuntimeError("请配置 STANDALONE_API_KEY 或 DOWNLOAD_API_KEY")
     if not (env.get("MELTWATER_USERNAME") and env.get("MELTWATER_PASSWORD")):
@@ -195,7 +203,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     env = _standalone_env()
     os.environ.update({k: v for k, v in env.items() if isinstance(v, str)})
     api_base = env["STANDALONE_API_BASE"].rstrip("/")
-    out_root = Path(args.out)
+    out_root = output_root(args.out)
     log_dir = _ROOT / "data" / "local_run"
     started_api = False
     started_worker = False
@@ -219,7 +227,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     "--host",
                     "127.0.0.1",
                     "--port",
-                    "18001",
+                    env["API_PORT"],
                 ],
                 env,
                 log_dir / "api.log",
@@ -253,16 +261,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         if code != 0:
             return code
 
-        receipt = out_root
-        # submit 打印 SUBMISSION=...；从最新 submission.json 找
-        folders = sorted(
-            [p.parent for p in out_root.glob(f"*/{MANIFEST_NAME}")],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        if not folders:
-            raise RuntimeError("提交后未找到结果目录")
-        folder = folders[0]
+        folder = ns.submission
         worker_log = log_dir / "worker.log"
         print(f"采集中: {folder}")
         print(f"进度每 {max(5, int(args.poll))}s 刷新；worker 日志 {worker_log}")
@@ -299,7 +298,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--keyword", help="单任务关键词")
     run.add_argument("--from", dest="start", help="开始日期 YYYY-MM-DD")
     run.add_argument("--to", dest="end", help="结束日期 YYYY-MM-DD")
-    run.add_argument("--out", default=str(_ROOT / "out"))
+    run.add_argument("--out", default="outputs", help="结果根目录，默认当前项目的 outputs/")
     run.add_argument("--poll", type=int, default=20, help="进度轮询秒数")
     run.set_defaults(func=cmd_run)
     return parser

@@ -5,6 +5,10 @@ import sys
 from pathlib import Path
 
 # These tests use mocked transports, never an installed user's account.
+os.environ["PYTHON_DOTENV_DISABLED"] = "1"
+os.environ["MELTWATER_USERNAME"] = "offline@example.invalid"
+os.environ["MELTWATER_PASSWORD"] = "fake"
+os.environ["DATABASE_URL"] = "postgresql+psycopg2://localhost/offline"
 os.environ["MELTWATER_ACCOUNT_ID"] = "offline-test-account"
 os.environ["MELTWATER_SEARCH_ID"] = "12345"
 

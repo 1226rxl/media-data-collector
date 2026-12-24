@@ -13,9 +13,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from db.models import WorkerCache
 from db.session import get_db_session
-from utils.paths import get_data_path
-
-TOKEN_CACHE_ID = "token"
+from utils.paths import account_scope, get_data_path
 
 
 def _fallback_path(cache_id: str) -> Path:
@@ -90,16 +88,16 @@ def set_cache(cache_id: str, cache_type: str, payload: dict[str, Any], search_id
 
 
 def get_token() -> Optional[dict[str, Any]]:
-    return get_cache(TOKEN_CACHE_ID)
+    return get_cache(f"token:{account_scope()}")
 
 
 def set_token(payload: dict[str, Any]) -> None:
-    set_cache(TOKEN_CACHE_ID, "token", payload)
+    set_cache(f"token:{account_scope()}", "token", payload)
 
 
 def get_intercept(search_id: str) -> Optional[dict[str, Any]]:
-    return get_cache(f"intercept:{search_id}")
+    return get_cache(f"intercept:{account_scope()}:{search_id}")
 
 
 def set_intercept(search_id: str, payload: dict[str, Any]) -> None:
-    set_cache(f"intercept:{search_id}", "intercept", payload, search_id=search_id)
+    set_cache(f"intercept:{account_scope()}:{search_id}", "intercept", payload, search_id=search_id)

@@ -4,15 +4,14 @@
 
 ## 本机任务
 
-服务根目录下使用 Python 3.11 环境，优先使用安装器创建的 `.venv`。若环境缺失，可按 `environment.yml` 或 `requirements.lock.txt` 配置，并安装 Playwright Chromium。批量模式要求 Docker Desktop（或 Docker Engine/Compose）、Postgres、Redis，以及已配置的 `.env` 和 `.env.standalone`。发布版需在 `.env` 填写自己的 Account ID 与默认 Search ID。后者的数据库应指向 `download_standalone_db`、`STANDALONE_MODE=1`、`REDIS_KEY_PREFIX=standalone` 和默认本机 API `127.0.0.1:18001`。
+在目标项目根目录执行。以下 `$runner` 为 README.md 配置的 `run.py` 绝对路径。批量模式要求 Docker Desktop（或 Docker Engine/Compose）、Postgres、Redis，以及已配置的 `.env` 和 `.env.standalone`。发布版需在 `.env` 填写自己的 Account ID 与默认 Search ID。后者的数据库应指向 `download_standalone_db`、`STANDALONE_MODE=1`、`REDIS_KEY_PREFIX=standalone` 和默认本机 API `127.0.0.1:18001`。
 
 ```powershell
-conda activate meltwater-download
-python -m batch.local run --name '示例事件' --keyword '("海洋" OR "海事") AND "合作"' --from 2026-11-01 --to 2026-11-07
-python -m batch.local run --excel 'D:\data\事件清单.xlsx' --out 'D:\data\results'
+python $runner batch run --name '示例事件' --keyword '("海洋" OR "海事") AND "合作"' --from 2026-11-01 --to 2026-11-07
+python $runner batch run --excel './events.xlsx' --out './results'
 ```
 
-`--out` 是结果根目录，`--poll` 轮询间隔默认 20 秒，`--label` 可指定 Excel 批次名称。用户提供的检索表达式应完整作为一个参数传入。旧版 PowerShell 的原生命令引号若造成歧义，改用 Python 参数列表调用或生成临时事件清单。
+默认输出到调用项目的 `outputs/`。`--out` 指定其他结果根目录，`--poll` 轮询间隔默认 20 秒，`--label` 可指定 Excel 批次名称。用户提供的检索表达式应完整作为一个参数传入。旧版 PowerShell 的原生命令引号若造成歧义，改用 Python 参数列表调用或生成临时事件清单。
 
 Excel 输入由 `batch.jobs.load_events` 解析，可含多个工作表，每个有有效表头的工作表均会处理。输入格式如下。
 
@@ -26,13 +25,13 @@ Excel 输入由 `batch.jobs.load_events` 解析，可含多个工作表，每个
 
 ## 结果与补采
 
-每次提交产生 `out/<时间>-<批次名>/submission.json`、`说明.txt` 和每个有成功数据的事件的 51 列 XLSX。同名事件输出文件名可能带 `-2` 等后缀。`batch.export.write_merged_excel` 按文档 ID 跨窗口去重，超出工作表容量时自动分表，并通过临时文件写出结果。
+每次提交产生 `outputs/<时间>-<批次名>/submission.json`、`说明.txt` 和每个有成功数据的事件的 51 列 XLSX。同名事件输出文件名可能带 `-2` 等后缀。`batch.export.write_merged_excel` 按文档 ID 跨窗口去重，超出工作表容量时自动分表，并通过临时文件写出结果。
 
-`python -m batch.cli status --submission <目录>` 检查指定提交，同时同步任务状态及导出。该操作依赖对应独立 API 及数据库可用。
+`python $runner queue status --submission <目录>` 检查指定提交，同时同步任务状态及导出。该操作依赖对应独立 API 及数据库可用。
 
 状态终结后仍需核对每个窗口。`event_rollup` 对混合成功及失败的窗口可能显示“已完成”且附错误详情。它只为 `completed` 且有数据的窗口导出，`partial` 窗口的已提交数据可能被遗漏。既有 `submission.json` 主要保存提交时的任务 ID 和参数，实时状态应从 API 或新生成的 `说明.txt` 核实。
 
-Worker 中断后任务没有自动续跑机制。重试时先核对真实的任务状态和已有输出。有失败窗口时针对原条件补采，合并时按 `document_id` 去重；保留旧结果并核验合并后的覆盖和数量。零命中事件通常只有说明，无空 XLSX；需要结合错误字段区分服务异常。
+新提交使用独立任务标识。不要通过反复提交查询旧任务，应使用原来的提交目录。Worker 中断后任务没有自动续跑机制。重试时先核对真实的任务状态和已有输出。有失败窗口时针对原条件补采，合并时按 `document_id` 去重；保留旧结果并核验合并后的覆盖和数量。零命中事件通常只有说明，无空 XLSX；需要结合错误字段区分服务异常。
 
 ## 远程执行
 
@@ -40,7 +39,7 @@ Worker 中断后任务没有自动续跑机制。重试时先核对真实的任�
 
 ```bash
 python -m batch.cli submit --excel /path/to/events.xlsx
-python -m batch.cli status --submission 'out/实际提交目录名'
+python -m batch.cli status --submission 'outputs/实际提交目录名'
 python -m batch.cli list
 ```
 

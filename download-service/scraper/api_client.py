@@ -2062,12 +2062,12 @@ class MeltwaterAPIClient:
         return meta
 
     def _dump_msearch_debug(self, data: Any, reason: str) -> None:
-        """仅在出错时落盘，避免每页 indent=2 写整包 hits。"""
+        """仅保存错误类别，不落盘完整服务响应。"""
         try:
             debug_path = get_data_path("api_response_debug.json")
             debug_path.parent.mkdir(exist_ok=True)
             with open(debug_path, "w", encoding="utf-8") as f:
-                json.dump({"reason": reason, "payload": data}, f, indent=2, ensure_ascii=False)
+                json.dump({"reason": reason}, f, ensure_ascii=False)
             logger.info(f"错误响应已保存到: {debug_path} ({reason})")
         except Exception as e:
             logger.warning(f"保存 msearch 错误响应失败: {e}")
