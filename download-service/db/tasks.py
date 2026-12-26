@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from app.constants import (
     DAILY_CAP,
     DEFAULT_SEARCH_ID,
+    STANDALONE_CALLER_ID,
     TIMEOUT_MINUTES_CAP,
     TIMEOUT_MINUTES_PER_DAY,
 )
@@ -106,7 +107,7 @@ def timeout_minutes_for_days(day_count: int) -> int:
 
 
 def reset_stuck_tasks() -> list[UUID]:
-    """超时不重入队：有条标 completed（不写 error_message），0 条标 failed。返回被收口的 task_id。"""
+    """超时不重入队。独立采集保留部分成功标记，A11 沿用原状态规则。"""
     now = datetime.now(timezone.utc)
     with get_db_session() as session:
         rows = session.scalars(
@@ -136,7 +137,11 @@ def reset_stuck_tasks() -> list[UUID]:
             task.items_count = max(int(task.items_count or 0), int(linked))
             task.completed_at = now
             task.updated_at = now
-            if task.items_count > 0:
+            if task.items_count > 0 and task.caller_id == STANDALONE_CALLER_ID:
+                task.status = TaskStatus.partial
+                task.error_code = "TIMEOUT"
+                task.error_message = "执行超时，仅保留已入库数据"
+            elif task.items_count > 0:
                 task.status = TaskStatus.completed
                 task.error_code = None
                 task.error_message = None
@@ -230,8 +235,12 @@ def fail_task(
             or 0
         )
         n = max(int(task.items_count or 0), int(linked), int(items_count or 0))
-        # 有条一律 completed，不把原因暴露给 A11；0 条才 failed。
-        if n > 0:
+        # 独立采集保留缺口原因，A11 沿用原有的有数据即完成语义。
+        if n > 0 and task.caller_id == STANDALONE_CALLER_ID:
+            task.status = TaskStatus.partial
+            task.error_code = error_code
+            task.error_message = error_message[:2000]
+        elif n > 0:
             task.status = TaskStatus.completed
             task.error_code = None
             task.error_message = None
@@ -246,7 +255,7 @@ def fail_task(
 
 
 def recover_failed_tasks_with_documents() -> list[UUID]:
-    """异常曾把 items_count 清零：关联表有文献的 failed 任务改回 completed。"""
+    """恢复关联文献数，独立采集的失败任务仍保留部分成功状态。"""
     now = datetime.now(timezone.utc)
     with get_db_session() as session:
         rows = session.execute(
@@ -262,10 +271,13 @@ def recover_failed_tasks_with_documents() -> list[UUID]:
             task = session.get(DownloadTask, task_id)
             if not task:
                 continue
-            task.status = TaskStatus.completed
             task.items_count = max(int(task.items_count or 0), int(linked or 0))
-            task.error_code = None
-            task.error_message = None
+            if task.caller_id == STANDALONE_CALLER_ID:
+                task.status = TaskStatus.partial
+            else:
+                task.status = TaskStatus.completed
+                task.error_code = None
+                task.error_message = None
             task.completed_at = task.completed_at or now
             task.updated_at = now
             recovered.append(task.id)

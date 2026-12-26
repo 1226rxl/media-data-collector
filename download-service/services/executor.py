@@ -17,6 +17,7 @@ from app.constants import (
     DEFAULT_SOURCES,
     PAGE_LIMIT,
     PAGE_LIMIT_FALLBACK,
+    STANDALONE_CALLER_ID,
 )
 from app.crawl_scope import resolve_sources
 from db import cache as pg_cache
@@ -222,6 +223,8 @@ async def execute_task(task: DownloadTask, config: dict) -> int:
         source_label = "全平台" if sources is None else str(sources)
 
         date_ranges = split_date_range_by_day(from_date, to_date)
+        standalone = task.caller_id == STANDALONE_CALLER_ID
+        failed_days = []
         logger.info(
             f"任务 {task.id} 共 {len(date_ranges)} 个日期范围，拆窗={split_dense}，"
             f"每日上限 {DAILY_CAP} 条，limit={page_limit}，sort={sort_by}，"
@@ -244,6 +247,8 @@ async def execute_task(task: DownloadTask, config: dict) -> int:
                 await collect_day(
                     api_client, day_start, day_end,
                     split_dense=split_dense,
+                    require_complete=standalone,
+                    scope_mode="auto" if standalone else "legacy",
                     search_id=search_id,
                     limit=page_limit,
                     custom_query=custom_query,
@@ -256,6 +261,8 @@ async def execute_task(task: DownloadTask, config: dict) -> int:
             except Exception as exc:
                 if _is_rate_limit_error(exc) or isinstance(exc, PageWriteError):
                     raise
+                if standalone:
+                    failed_days.append(day_start.date().isoformat())
                 logger.exception(
                     f"任务 {task.id} 第 {day_idx} 天采集失败，继续后续日期: {exc}"
                 )
@@ -270,6 +277,8 @@ async def execute_task(task: DownloadTask, config: dict) -> int:
             )
 
         await collect_days(date_ranges, collect_one, concurrency=concurrency)
+        if failed_days:
+            raise RuntimeError("以下日期采集不完整，请检查日志并补采 " + ", ".join(sorted(failed_days)))
 
     logger.info(
         f"METRIC task={task.id} total_seconds={perf_counter() - task_started:.3f} "

@@ -102,7 +102,7 @@ def open_checkpoint(path):
 
 
 async def collect_day(
-    api, start, end, *, checkpoint=None, split_dense=False, on_page=None, **query
+    api, start, end, *, checkpoint=None, split_dense=False, on_page=None, require_complete=False, **query
 ):
     """Collect one original time window, sharing its cap across any child windows."""
     collected = []
@@ -127,7 +127,7 @@ async def collect_day(
         await api.msearch_all(
             **query, from_date=left, to_date=right, max_items=budget,
             resume_at=cursor, resume_count=count, on_page=on_page,
-            on_checkpoint=save_page, require_complete=bool(checkpoint or split_dense),
+            on_checkpoint=save_page, require_complete=bool(require_complete or checkpoint or split_dense),
             split_above=split_above,
         )
         if checkpoint and checkpoint.progress(key)[2] != "done":

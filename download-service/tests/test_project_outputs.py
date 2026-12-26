@@ -30,6 +30,7 @@ def check_excel(path, doc_id):
 
 
 def test_direct_two_projects_and_override(tmp_path, monkeypatch):
+    monkeypatch.setattr(download_only, "check_daily_totals", AsyncMock())
     @asynccontextmanager
     async def browser(config):
         yield SimpleNamespace(login=AsyncMock(return_value=True))
@@ -62,6 +63,7 @@ def test_direct_two_projects_and_override(tmp_path, monkeypatch):
 
 
 def test_batch_submission_and_export(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "preflight_jobs", AsyncMock())
     monkeypatch.setattr(cli, "_api", lambda: ("https://example.invalid", "synthetic"))
     refs = set()
     real_client = httpx.Client
@@ -128,19 +130,20 @@ def test_batch_local_uses_own_receipt(tmp_path, monkeypatch):
     monkeypatch.setattr(local, "_stop_process", lambda *a: None)
     monkeypatch.setattr(local.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(httpx, "Client", lambda **kwargs: nullcontext())
-    def submit(args):
-        assert Path(args.out) == tmp_path / "outputs"
-        args.submission = Path(args.out) / "own"
-        other = Path(args.out) / "other"
+    monkeypatch.setattr(cli, "preflight_jobs", AsyncMock())
+    def submit(jobs, label, out_root):
+        assert out_root == tmp_path / "outputs"
+        other = out_root / "other"
         other.mkdir(parents=True)
         (other / "submission.json").write_text("{}")
-        return 0
+        return out_root / "own"
     def refresh(client, base, key, folder):
         assert folder == tmp_path / "outputs/own"
         return "demo\t已完成\t1\t已写出"
-    monkeypatch.setattr(cli, "cmd_submit", submit)
+    monkeypatch.setattr(cli, "submit_checked", submit)
     monkeypatch.setattr(cli, "_refresh_submission", refresh)
-    assert local.main(["run", "--excel", "events.xlsx"]) == 0
+    assert local.main(["run", "--name", "test", "--keyword", "demo",
+                       "--from", "2025-12-01", "--to", "2025-12-02"]) == 0
 
 
 def test_missing_login_rejected_before_browser(monkeypatch):

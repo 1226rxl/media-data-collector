@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -20,7 +21,8 @@ sys.path.insert(0, str(_ROOT))
 load_dotenv(_ROOT / ".env")
 load_dotenv(_ROOT / ".env.standalone", override=True)
 
-from app.constants import STANDALONE_CALLER_ID
+from app.constants import STANDALONE_CALLER_ID, DEFAULT_SEARCH_ID, DEFAULT_SORT_BY
+from scraper.preflight import Event, PreflightError, add_options, check_daily_totals
 from batch.export import write_merged_excel
 from utils.paths import output_root, run_directory
 from batch.jobs import BEIJING, EventJob, external_ref, list_input_excels, load_events, safe_filename, split_windows
@@ -166,6 +168,18 @@ def _refresh_submission(client: httpx.Client, api_base: str, api_key: str, folde
     return "\n".join(lines)
 
 
+@lru_cache(maxsize=512)
+def _count_export(path: Path, size: int, mtime_ns: int) -> int:
+    """按文件版本缓存实际行数，轮询时避免重复读取已完成的大表。"""
+    from openpyxl import load_workbook
+
+    book = load_workbook(path, read_only=True)
+    try:
+        return sum(max(0, sum(1 for _ in sheet.values) - 1) for sheet in book)
+    finally:
+        book.close()
+
+
 def _sync_submission(client: httpx.Client, api_base: str, api_key: str, folder: Path) -> list[dict]:
     from batch.submission import MANIFEST_NAME, NOTE_NAME, event_rollup, read_manifest, render_note
 
@@ -191,14 +205,19 @@ def _sync_submission(client: httpx.Client, api_base: str, api_key: str, folder: 
             )
         xlsx_path = folder / event["filename"]
         rolled = event_rollup(windows, xlsx_exists=xlsx_path.exists())
-        if rolled["ready_ids"] and not xlsx_path.exists():
-            count = write_merged_excel([UUID(item) for item in rolled["ready_ids"]], xlsx_path, input_name=event["name"])
+        count = 0
+        if rolled["ready_ids"]:
+            if xlsx_path.exists():
+                stat = xlsx_path.stat()
+                count = _count_export(xlsx_path, stat.st_size, stat.st_mtime_ns)
+            else:
+                count = write_merged_excel([UUID(item) for item in rolled["ready_ids"]], xlsx_path, input_name=event["name"])
             if count > 0:
                 rolled["xlsx"] = "已写出"
-                rolled["items"] = count
             else:
                 rolled["xlsx"] = "未生成"
-                rolled["status"] = "未获取到数据"
+                rolled["status"] = "导出失败"
+                rolled["detail"] = (rolled["detail"] + " 入库非零但导出为空").strip()
         note_events.append(
             {
                 "name": event["name"],
@@ -208,6 +227,7 @@ def _sync_submission(client: httpx.Client, api_base: str, api_key: str, folder: 
                 "end": event["end"],
                 "status": rolled["status"],
                 "items": rolled["items"],
+                "exported": count,
                 "xlsx": rolled["xlsx"],
                 "detail": rolled["detail"],
             }
@@ -216,66 +236,64 @@ def _sync_submission(client: httpx.Client, api_base: str, api_key: str, folder: 
     return note_events
 
 
-def cmd_submit(args: argparse.Namespace) -> int:
+def load_submission(args):
     import json
     from datetime import date
 
-    out_root = output_root(args.out)
+    spec = (json.loads(Path(args.spec).read_text(encoding="utf-8-sig"))
+            if getattr(args, "spec", None) else vars(args))
+    if spec.get("excel"):
+        path = Path(spec["excel"])
+        jobs = load_events(path)
+        if not jobs:
+            raise ValueError(f"{path.name} 没有可提交的事件")
+        return jobs, spec.get("label") or path.stem
+    if not all(spec.get(k) for k in ("name", "keyword", "start", "end")):
+        raise ValueError("单任务需要 --name --keyword --from --to，或提供 --spec")
+    start, end = date.fromisoformat(spec["start"]), date.fromisoformat(spec["end"])
+    if start > end:
+        raise ValueError("开始日期晚于结束日期")
+    name = spec["name"]
+    job = EventJob(name, 1, name, spec["keyword"], start, end, safe_filename(name))
+    return [job], name
+
+
+async def preflight_jobs(jobs, accepted):
+    from contextlib import AsyncExitStack
+    from datetime import datetime, time
+    from download_only import load_config, open_search
+
+    if not DEFAULT_SEARCH_ID:
+        raise PreflightError("缺少批量任务的默认 Search ID，预检已停止")
+    config = load_config()
+    settings = config.get("worker", {})
+    async with AsyncExitStack() as stack:
+        client, template = await open_search(stack, config, settings, DEFAULT_SEARCH_ID)
+        events = [Event(
+            job.name, datetime.combine(job.start, time.min), datetime.combine(job.end, time(23, 59, 59)),
+            dict(search_id=DEFAULT_SEARCH_ID, custom_query=template, keywords=job.keyword_expression,
+                 sources=None, countries=None, sort_by=settings.get("sort_by") or DEFAULT_SORT_BY),
+        ) for job in jobs]
+        await check_daily_totals(client, events, accepted=accepted)
+
+
+def check_batch(args, jobs):
+    import asyncio
+
+    asyncio.run(preflight_jobs(jobs, args.accept_daily_cap))
+
+
+def submit_checked(jobs, label, out_root):
     api_base, api_key = _api()
     with httpx.Client(timeout=120.0) as client:
-        if args.spec:
-            spec = json.loads(Path(args.spec).read_text(encoding="utf-8-sig"))
-            if spec.get("excel"):
-                path = Path(spec["excel"])
-                jobs = load_events(path)
-                label = spec.get("label") or path.stem
-            else:
-                start = date.fromisoformat(spec["start"])
-                end = date.fromisoformat(spec["end"])
-                if start > end:
-                    print("开始日期晚于结束日期", file=sys.stderr)
-                    return 1
-                jobs = [
-                    EventJob(
-                        excel_stem=spec["name"],
-                        row_number=1,
-                        name=spec["name"],
-                        keyword_expression=spec["keyword"],
-                        start=start,
-                        end=end,
-                        output_stem=safe_filename(spec["name"]),
-                    )
-                ]
-                label = spec["name"]
-        elif args.excel:
-            path = Path(args.excel)
-            jobs = load_events(path)
-            label = args.label or path.stem
-        else:
-            if not (args.name and args.keyword and args.start and args.end):
-                print("单任务需要 --name --keyword --from --to，或提供 --spec", file=sys.stderr)
-                return 1
-            start = date.fromisoformat(args.start)
-            end = date.fromisoformat(args.end)
-            if start > end:
-                print("开始日期晚于结束日期", file=sys.stderr)
-                return 1
-            jobs = [
-                EventJob(
-                    excel_stem=args.name,
-                    row_number=1,
-                    name=args.name,
-                    keyword_expression=args.keyword,
-                    start=start,
-                    end=end,
-                    output_stem=safe_filename(args.name),
-                )
-            ]
-            label = args.name
-        if not jobs:
-            print("没有可提交的事件", file=sys.stderr)
-            return 1
-        args.submission = _enqueue(client, api_base, api_key, jobs, label, out_root)
+        return _enqueue(client, api_base, api_key, jobs, label, out_root)
+
+
+def cmd_submit(args: argparse.Namespace) -> int:
+    jobs, label = load_submission(args)
+    check_batch(args, jobs)
+    if not args.preflight_only:
+        args.submission = submit_checked(jobs, label, output_root(args.out))
     return 0
 
 
@@ -314,21 +332,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     if not files:
         print(f"输入目录没有 xlsx: {inbox}", file=sys.stderr)
         return 1
+    batches = [(path, *load_submission(argparse.Namespace(excel=str(path)))) for path in files]
+    check_batch(args, [job for _, jobs, _ in batches for job in jobs])
+    if args.preflight_only:
+        return 0
     failed = 0
-    for path in files:
+    for path, jobs, label in batches:
         try:
-            ns = argparse.Namespace(
-                excel=str(path),
-                label=None,
-                spec=None,
-                name=None,
-                keyword=None,
-                start=None,
-                end=None,
-                out=args.out,
-            )
-            if cmd_submit(ns) != 0:
-                failed += 1
+            submit_checked(jobs, label, output_root(args.out))
         except Exception as exc:
             failed += 1
             print(f"[ERROR] {path.name}: {exc}", file=sys.stderr)
@@ -338,7 +349,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="独立下载：提交到服务器队列，完成后写出 xlsx 和说明")
     sub = parser.add_subparsers(dest="command", required=True)
-    submit = sub.add_parser("submit", help="提交单任务或一个 Excel，立即返回")
+    submit = sub.add_parser("submit", help="逐日预检通过后提交单任务或一个 Excel")
     submit.add_argument("--excel", help="批量 Excel 路径")
     submit.add_argument("--label", help="批量结果目录名，默认用 Excel 文件名")
     submit.add_argument("--spec", help="JSON 提交说明，供本机脚本传入，避免命令行转义")
@@ -347,6 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
     submit.add_argument("--from", dest="start", help="单任务开始日期 YYYY-MM-DD")
     submit.add_argument("--to", dest="end", help="单任务结束日期 YYYY-MM-DD")
     submit.add_argument("--out", default="outputs")
+    add_options(submit)
     submit.set_defaults(func=cmd_submit)
     status = sub.add_parser("status", help="查看提交进度；已完成的事件会写出 xlsx")
     status.add_argument("--submission", required=True, help="提交目录，如 outputs/20260921-1505-事件名")
@@ -357,6 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="提交输入目录中的全部 xlsx，不等待采集结束")
     run.add_argument("--inbox", default=str(_ROOT / "standalone"))
     run.add_argument("--out", default="outputs")
+    add_options(run)
     run.set_defaults(func=cmd_run)
     return parser
 
@@ -365,6 +378,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
+    except PreflightError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.exit_code
     except Exception as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return 2

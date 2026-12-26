@@ -16,6 +16,7 @@ from app.constants import (
     LOCK_HEARTBEAT_SECONDS,
     LOCK_TTL_SECONDS,
     POLL_INTERVAL_SECONDS,
+    STANDALONE_CALLER_ID,
     TASK_GAP_SECONDS,
     is_standalone_mode,
 )
@@ -115,12 +116,14 @@ async def run_once(config: dict) -> bool:
 
         if err:
             code = "RATE_LIMITED" if "429" in str(err) or "403" in str(err) else "ERROR"
-            if count > 0:
+            if task.caller_id == STANDALONE_CALLER_ID:
+                task_repo.fail_task(task.id, str(err), error_code=code, items_count=count)
+            elif count > 0:
                 logger.warning(f"任务 {task.id} 异常但已有 {count} 条，标为 completed")
                 task_repo.complete_task(task.id, count)
             else:
                 task_repo.fail_task(task.id, str(err), error_code=code)
-        elif count == 0:
+        elif count == 0 and task.caller_id != STANDALONE_CALLER_ID:
             task_repo.fail_task(task.id, "未获取到任何数据")
         else:
             task_repo.complete_task(task.id, count)

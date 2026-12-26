@@ -856,12 +856,56 @@ class MeltwaterAPIClient:
         return injected
 
     def _apply_source_filter(self, query: Dict, sources: list) -> int:
+        if self._normalize_sources(sources) == ["news"]:
+            # Explore 的“新闻”同时限制信息类型和媒体类型。旧社媒条件不能参与 OR。
+            self._strip_template_scope_filters(
+                query, strip_countries=False, strip_sources=True, strip_sites=False,
+            )
+            clauses = self._scope_clauses(query, "新闻来源")
+            clauses[:] = [node for node in clauses if not (
+                node.get("type") == "any" and node.get("anyQueries")
+                and all(q.get("field") == self._INFO_TYPE_FIELD for q in node["anyQueries"])
+            )]
+            clauses.append({"type": "all", "allQueries": [
+                {"field": self._INFO_TYPE_FIELD, "type": "term", "value": "news"},
+                {"field": self._MEDIA_TYPE_FIELD, "type": "term", "value": "news"},
+            ]})
+            return 1
         n = self._filter_sources(query, sources)
         if n == 0:
             n = self._inject_source_filter(query, sources)
         if n == 0:
-            logger.warning("未能应用来源过滤（rune 结构与预期不符）")
+            raise ValueError("无法应用平台过滤，请重新获取可用的查询模板")
         return n
+
+    @staticmethod
+    def _scope_clauses(query: Dict, label: str) -> list:
+        and_list = query["requests"][0]["request"]["query"].get("and", [])
+        groups = [item["lowLevel"]["rune"]["allQueries"] for item in and_list
+                  if isinstance(item.get("lowLevel", {}).get("rune", {}).get("allQueries"), list)]
+        if len(groups) != 1:
+            raise ValueError(f"无法应用{label}过滤，请重新获取可用的查询模板")
+        return groups[0]
+
+    def _apply_language_filter(self, query: Dict, languages: list) -> None:
+        clauses = self._scope_clauses(query, "语言")
+        field = "enrichments.languageCode"
+        terms = {"field": field, "type": "terms", "values": list(languages)}
+
+        def replace_in_and(nodes):
+            found = False
+            for i, node in enumerate(nodes):
+                if node.get("field") == field:
+                    nodes[i] = copy.deepcopy(terms)
+                    found = True
+                elif self._contains_field(node, field):
+                    if node.get("type") != "all" or not isinstance(node.get("allQueries"), list):
+                        raise ValueError("原语言过滤位于复合条件中，无法安全替换")
+                    found |= replace_in_and(node["allQueries"])
+            return found
+
+        if not replace_in_and(clauses):
+            clauses.append(terms)
 
     def _build_country_terms(self, countries: list) -> dict:
         """构建国家过滤 terms 查询块。
@@ -878,8 +922,7 @@ class MeltwaterAPIClient:
     def _filter_countries(self, query: Dict, countries: list) -> int:
         """替换或注入国家过滤。
 
-        先在 rune 中查找已有的 countryCode 过滤块，找到则替换 values；
-        未找到则在 rune.allQueries[2].allQueries[] 最前面注入。
+        替换原国家条件，或与关键词、平台条件并列写入 rune.allQueries。
         返回替换/注入次数。
         """
         replaced = 0
@@ -890,7 +933,8 @@ class MeltwaterAPIClient:
                 return
             if isinstance(obj, dict):
                 if obj.get("field") == "metaData.source.location.countryCode":
-                    obj["values"] = countries
+                    obj.clear()
+                    obj.update(self._build_country_terms(countries))
                     replaced += 1
                     return
                 for v in obj.values():
@@ -907,19 +951,14 @@ class MeltwaterAPIClient:
             logger.info(f"已替换国家过滤: {len(countries)} 个国家")
             return replaced
 
-        # 未找到已有 countryCode，注入到 rune.allQueries[2].allQueries[] 最前面
-        try:
-            rune = query["requests"][0]["request"]["query"]["and"][0]["lowLevel"]["rune"]
-            aq2 = rune["allQueries"][2]
-            if aq2.get("type") == "all" and "allQueries" in aq2:
-                country_entry = self._build_country_terms(countries)
-                aq2["allQueries"].insert(0, country_entry)
-                replaced += 1
-                logger.info(f"已注入国家过滤: {len(countries)} 个国家")
-        except (KeyError, IndexError, TypeError) as e:
-            logger.warning(f"无法注入国家过滤，rune 结构与预期不符: {e}")
-
-        return replaced
+        for request in query.get("requests", []):
+            conditions = request.get("request", {}).get("query", {}).get("and", [])
+            for condition in conditions:
+                rune = condition.get("lowLevel", {}).get("rune", {})
+                if isinstance(rune.get("allQueries"), list):
+                    rune["allQueries"].append(self._build_country_terms(countries))
+                    return 1
+        raise ValueError("无法应用国家过滤，请重新获取可用的查询模板")
 
     _COUNTRY_FIELD = "metaData.source.location.countryCode"
     _SOURCE_FIELD = "metaData.source.socialOriginType"
@@ -947,6 +986,7 @@ class MeltwaterAPIClient:
     # 布尔前缀 → 现网 unified-search 已探针确认的 words 字段
     # author: 无独立 name 字段，用 source.name ∪ mainAuthor.handle 近似网页 author:
     _FIELD_OP_SPECS: Dict[str, Dict[str, Any]] = {
+        "TITLE": {"fields": ["body.title.text"], "strip_at": False, "strip_hash": False},
         "SITE": {"fields": ["metaData.analyzedUrl"], "strip_at": False, "strip_hash": False},
         "HANDLE": {"fields": ["metaData.mainAuthor.handle"], "strip_at": True, "strip_hash": False},
         "FROM": {"fields": ["metaData.mainAuthor.handle"], "strip_at": True, "strip_hash": False},
@@ -1193,7 +1233,9 @@ class MeltwaterAPIClient:
             k = at + 1
             while k < len(s) and s[k] != '"':
                 k += 1
-            return s[at + 1 : k], (k + 1 if k < len(s) else k)
+            if k == len(s):
+                raise ValueError("关键词表达式缺少结束引号")
+            return s[at + 1 : k], k + 1
 
         while i < len(s):
             ch = s[i]
@@ -1206,7 +1248,7 @@ class MeltwaterAPIClient:
                 i += 1
             elif ch == '"':
                 phrase, i = _read_quoted(i)
-                tokens.append(phrase)
+                tokens.append(("PHRASE", phrase))
             elif ch.isspace():
                 i += 1
             else:
@@ -1274,31 +1316,37 @@ class MeltwaterAPIClient:
             if peek() == "(":
                 consume()
                 inner_and, inner_not = parse_expr()
-                match(")")
+                if not match(")"):
+                    raise ValueError("关键词表达式缺少右括号")
                 return ("expr", inner_and, inner_not)
             if peek() == "FIELD":
                 _tok, kind, v0 = consume()
                 vals = []
                 nv0 = self._normalize_field_op_value(kind, v0)
-                if nv0:
-                    vals.append(nv0)
+                if not nv0:
+                    raise ValueError(f"{kind}: 缺少字段值")
+                vals.append(nv0)
                 while peek() == "FIELD":
                     nxt = peek_raw()
                     if not (isinstance(nxt, tuple) and nxt[0] == "FIELD" and nxt[1] == kind):
                         break
                     _t, _k, v = consume()
                     nv = self._normalize_field_op_value(kind, v)
-                    if nv and nv not in vals:
+                    if not nv:
+                        raise ValueError(f"{kind}: 缺少字段值")
+                    if nv not in vals:
                         vals.append(nv)
                 return ("field", kind, vals)
             words = []
-            while peek() and peek() not in (",", ")", "AND", "OR", "NOT", "FIELD", "NEAR"):
+            while peek() and peek() not in (",", "(", ")", "AND", "OR", "NOT", "FIELD", "NEAR"):
                 t = consume()
                 if isinstance(t, tuple):
-                    break
+                    t = t[1]
                 if t:
                     words.append(t)
-            return ("group", [" ".join(words)] if words else [])
+            if not words:
+                raise ValueError("关键词表达式缺少检索词或字段")
+            return ("group", [" ".join(words)])
 
         def parse_near():
             left = parse_atom()
@@ -1317,8 +1365,9 @@ class MeltwaterAPIClient:
 
         def parse_and():
             chains = [parse_or()]
-            while peek() == "AND":
-                consume()
+            # 相邻的词组、字段和括号按 AND 连接。普通多词短语由 parse_atom 保留。
+            while peek() not in (None, ")", "NOT"):
+                match("AND")
                 chains.append(parse_or())
             return chains
 
@@ -1331,6 +1380,8 @@ class MeltwaterAPIClient:
             return and_chains, not_chains
 
         and_chains, not_chains = parse_expr()
+        if pos != len(tokens):
+            raise ValueError("关键词表达式存在未匹配的右括号")
 
         def _node_nonempty(node) -> bool:
             if node[0] == "group":
@@ -1450,14 +1501,15 @@ class MeltwaterAPIClient:
             return counts, field_kinds_seen
 
         and_list = query["requests"][0]["request"]["query"]["and"]
+        if not any("lowLevel" in item for item in and_list):
+            raise ValueError("查询模板缺少 lowLevel，无法注入关键词")
         for item in and_list:
             if "lowLevel" not in item:
                 continue
             rune = item["lowLevel"]["rune"]
             old_queries = rune["allQueries"]
             if not old_queries:
-                logger.warning("rune.allQueries 为空，无法注入关键词")
-                break
+                raise ValueError("rune.allQueries 为空，无法注入关键词")
 
             info_clause = None
             for extra in old_queries[1:]:
@@ -1502,17 +1554,6 @@ class MeltwaterAPIClient:
                     vals.extend(branch[1])
                 return vals or None
 
-            def _flat_group_values(chain):
-                vals = []
-                for branch in chain:
-                    if branch[0] == "group":
-                        vals.extend(branch[1])
-                    elif branch[0] == "expr":
-                        for sub in (branch[1], branch[2]):
-                            for ch in sub:
-                                vals.extend(_flat_group_values(ch))
-                return vals
-
             def _emit_or_blocks(chain):
                 blocks = []
                 pending_kw = []
@@ -1549,11 +1590,7 @@ class MeltwaterAPIClient:
                         b_and, b_not = branch[1], branch[2]
                         if b_not:
                             pos = _emit_and_elements(b_and)
-                            neg = [
-                                _make_group(v)
-                                for c in b_not
-                                if (v := _flat_group_values(c))
-                            ]
+                            neg = _emit_and_elements(b_not)
                             blocks.append(
                                 {
                                     "matchQuery": {"allQueries": pos, "type": "all"},
@@ -1574,6 +1611,10 @@ class MeltwaterAPIClient:
             def _emit_and_elements(and_chains_local):
                 elements = []
                 for chain in and_chains_local:
+                    if chain and all(b[0] == "field" and b[1] == "TITLE" for b in chain):
+                        values = list(dict.fromkeys(v for b in chain for v in b[2]))
+                        elements.append({"fields": ["body.title.text"], "type": "words", "values": values})
+                        continue
                     if len(chain) == 1 and chain[0][0] in ("field", "near", "group"):
                         if chain[0][0] == "group":
                             elements.append(_make_group(chain[0][1]))
@@ -1599,7 +1640,7 @@ class MeltwaterAPIClient:
             only_special = counts["group"] == 0 and counts["expr"] == 0 and (
                 counts["field"] > 0 or counts["near"] > 0
             )
-            if only_special and not clean_not_chains:
+            if only_special and not clean_not_chains and kinds_seen != {"TITLE"}:
                 elements = _emit_and_elements(clean_and_chains)
                 if len(elements) == 1:
                     new_kw_entry = elements[0]
@@ -1632,12 +1673,9 @@ class MeltwaterAPIClient:
                     }
             else:
                 if leaf is None and counts["group"] > 0:
-                    logger.warning("无法从 rune 中提取关键词叶模板，跳过注入")
-                    break
+                    raise ValueError("无法从 rune 中提取关键词叶模板，无法注入关键词")
 
-                negative_entries = [
-                    _make_group(v) for c in clean_not_chains if (v := _flat_group_values(c))
-                ]
+                negative_entries = _emit_and_elements(clean_not_chains)
                 if negative_entries:
                     positive_entries = _emit_and_elements(clean_and_chains)
                     inner = {
@@ -1746,6 +1784,31 @@ class MeltwaterAPIClient:
                     }
                 })
         self._update_search_id_in_query(query, search_id)
+
+    def _user_query_template(self, template: Dict) -> Dict:
+        """沿用结果请求的结构，不复制已保存的检索词、筛选、日期或分页游标。"""
+        requests = (template or {}).get("requests", [])
+        if len(requests) != 1 or requests[0].get("operation") is not None:
+            raise ValueError("需要可回放的 Explore 结果模板，请重新获取搜索配置")
+        original = requests[0]
+        request = original.get("request", {})
+        if not isinstance(request.get("query", {}).get("and"), list):
+            raise ValueError("无法识别查询模板结构，未执行检索")
+        # 不能从旧的 title、site 或带 OR 筛选的分支中复制普通词的搜索字段。
+        leaf = {"type": "any", "anyQueries": [
+            {"fields": list(self._NEAR_FIELDS), "type": "words", "values": []},
+            {"field": "body.contentTags", "type": "terms", "values": []},
+        ]}
+        conditions = [{"lowLevel": {"rune": {"type": "all", "allQueries": [leaf]}}}]
+        if any("hiddenDocuments" in part for part in request["query"]["and"]):
+            conditions.append({"hiddenDocuments": {"excluded": True}})
+        result = {k: original[k] for k in ("id", "dataSource", "operation") if k in original}
+        result["request"] = {
+            "query": {"and": conditions}, "timezone": "Asia/Shanghai",
+            "documentFormat": copy.deepcopy(request.get("documentFormat", {"highlight": True})),
+        }
+        return {"requests": [result]}
+
     def _materialize_day_query(
         self,
         search_id: str,
@@ -1758,6 +1821,8 @@ class MeltwaterAPIClient:
         sources: Optional[List[str]],
         countries: Optional[List[str]],
         mw_operators: Optional[str] = None,
+        languages: Optional[List[str]] = None,
+        scope_mode: str = "auto",
     ) -> Dict[str, Any]:
         """每个日历日窗只构建/注入一次查询骨架（关键词、平台、剥模板）。"""
 
@@ -1772,7 +1837,17 @@ class MeltwaterAPIClient:
         else:
             to_utc = to_date
 
-        if custom_query:
+        if scope_mode == "saved":
+            if any((keywords, mw_operators, sources, countries, languages)):
+                raise ValueError("复现保存搜索时不能同时覆盖检索词或筛选条件")
+            requests = (custom_query or {}).get("requests", [])
+            if (len(requests) != 1 or requests[0].get("operation") is not None
+                    or not requests[0].get("request", {}).get("query", {}).get("and")):
+                raise ValueError("缺少可回放的保存搜索结果模板，无法保留原筛选")
+            query = copy.deepcopy(custom_query)
+        elif scope_mode == "auto" and (keywords or mw_operators):
+            query = self._user_query_template(custom_query)
+        elif custom_query:
             query = copy.deepcopy(custom_query)
         else:
             query = self._build_search_query(search_id, from_utc, to_utc, limit, 0, sort_by)
@@ -1787,6 +1862,8 @@ class MeltwaterAPIClient:
             sort_by=sort_by,
         )
 
+        if scope_mode == "saved":
+            return query
         if mw_operators:
             self._inject_keywords(query, mw_operators, strict_operators=True)
         elif keywords:
@@ -1811,6 +1888,8 @@ class MeltwaterAPIClient:
         if countries:
             replaced = self._filter_countries(query, countries)
             logger.info(f"日窗已指定国家过滤: {countries} (替换/注入 {replaced} 处)")
+        if languages:
+            self._apply_language_filter(query, languages)
 
         return query
 
@@ -1879,61 +1958,13 @@ class MeltwaterAPIClient:
                 start=start,
                 sort_by=sort_by,
             )
-        elif custom_query:
-            query = copy.deepcopy(custom_query)
-            self._apply_page_params(
-                query,
-                search_id=search_id,
-                from_date=from_date,
-                to_date=to_date,
-                limit=limit,
-                start=start,
-                sort_by=sort_by,
-            )
-            if mw_operators:
-                self._inject_keywords(query, mw_operators, strict_operators=True)
-            elif keywords:
-                self._inject_keywords(query, keywords)
-            kw_text = mw_operators or keywords or ""
-            user_sites = bool(kw_text) and "site:" in kw_text.lower()
-            n_country, n_source = self._strip_template_scope_filters(
-                query,
-                strip_countries=not countries,
-                strip_sources=not sources,
-                strip_sites=not user_sites,
-            )
-            if (n_country or n_source) and not quiet:
-                logger.info(
-                    f"已清除模板残留过滤: 国家 {n_country} 处, 平台 {n_source} 处"
-                )
-            if sources:
-                replaced = self._apply_source_filter(query, sources)
-                if not quiet:
-                    logger.info(f"📡 已指定平台来源: {sources} (替换/注入 {replaced} 处)")
-            if countries:
-                replaced = self._filter_countries(query, countries)
-                if not quiet:
-                    logger.info(f"🌍 已指定国家过滤: {countries} (替换/注入 {replaced} 处)")
         else:
-            query = self._build_search_query(
-                search_id, from_date, to_date, limit, start, sort_by
+            query = self._materialize_day_query(
+                search_id=search_id, from_date=from_date, to_date=to_date,
+                limit=limit, sort_by=sort_by, custom_query=custom_query,
+                keywords=keywords, mw_operators=mw_operators, sources=sources, countries=countries,
             )
-            if mw_operators:
-                self._inject_keywords(query, mw_operators, strict_operators=True)
-            elif keywords:
-                self._inject_keywords(query, keywords)
-            kw_text = mw_operators or keywords or ""
-            user_sites = bool(kw_text) and "site:" in kw_text.lower()
-            self._strip_template_scope_filters(
-                query,
-                strip_countries=not countries,
-                strip_sources=not sources,
-                strip_sites=not user_sites,
-            )
-            if sources:
-                self._apply_source_filter(query, sources)
-            if countries:
-                self._filter_countries(query, countries)
+            query["requests"][0]["request"]["pagination"]["start"] = start
 
         result = await self._post_msearch(query)
         
@@ -2034,6 +2065,9 @@ class MeltwaterAPIClient:
         total = None
         if isinstance(data, dict) and isinstance(data.get("response"), dict):
             total = data["response"].get("total")
+            if isinstance(total, dict) and total.get("relation") == "eq":
+                # 预检和正式分页使用同一个精确总数。
+                total = data["response"]["total"] = total.get("value")
         if not quiet:
             logger.info(f"获取到 {len(items)} 条数据 (msearch total={total})")
         
@@ -2093,6 +2127,8 @@ class MeltwaterAPIClient:
         on_checkpoint=None,
         require_complete: bool = False,
         split_above: int | None = None,
+        languages: Optional[List[str]] = None,
+        scope_mode: str = "auto",
     ) -> List[Dict[str, Any]]:
         """
         下载所有数据（自动分页）
@@ -2167,6 +2203,8 @@ class MeltwaterAPIClient:
             sources=sources,
             countries=countries,
             mw_operators=mw_operators,
+            languages=languages,
+            scope_mode=scope_mode,
         )
 
         while True:
@@ -2252,7 +2290,11 @@ class MeltwaterAPIClient:
                         raise RuntimeError(f"第 {page} 页重试耗尽，采集未完成")
                     break
                 reported_total = (response_data.get("response") or {}).get("total")
-                if require_complete and reported_total is not None and int(reported_total) > fetched:
+                if require_complete and reported_total is None and not isinstance(
+                    (response_data.get("response") or {}).get("hits"), list
+                ):
+                    raise RuntimeError(f"第 {page} 页缺少结果，无法判断是否零命中")
+                if require_complete and max(int(reported_total or 0), total or 0) > fetched:
                     raise RuntimeError(f"第 {page} 页返回空结果，采集未完成")
                 logger.info(f"第 {page} 页没有数据，停止")
                 break

@@ -204,6 +204,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     os.environ.update({k: v for k, v in env.items() if isinstance(v, str)})
     api_base = env["STANDALONE_API_BASE"].rstrip("/")
     out_root = output_root(args.out)
+    jobs, label = batch_cli.load_submission(args)
+    batch_cli.check_batch(args, jobs)
+    if args.preflight_only:
+        return 0
     log_dir = _ROOT / "data" / "local_run"
     started_api = False
     started_worker = False
@@ -247,21 +251,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         if worker_proc.poll() is not None:
             raise RuntimeError(f"Worker 启动失败，见 {log_dir / 'worker.log'}")
 
-        ns = argparse.Namespace(
-            excel=args.excel,
-            label=args.label,
-            spec=None,
-            name=args.name,
-            keyword=args.keyword,
-            start=args.start,
-            end=args.end,
-            out=str(out_root),
-        )
-        code = batch_cli.cmd_submit(ns)
-        if code != 0:
-            return code
-
-        folder = ns.submission
+        folder = batch_cli.submit_checked(jobs, label, out_root)
         worker_log = log_dir / "worker.log"
         print(f"采集中: {folder}")
         print(f"进度每 {max(5, int(args.poll))}s 刷新；worker 日志 {worker_log}")
@@ -277,9 +267,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 )
             last_key = _print_local_progress(text, worker_log, last_key=last_key)
             if _submission_finished(text):
-                print(f"完成: {folder}")
+                success = all(line.split("\t")[1] in {"已完成", "零命中"}
+                              for line in text.splitlines() if "\t" in line)
+                print(f"{'完成' if success else '存在采集或导出缺口'}: {folder}")
                 print(f"说明: {folder / '说明.txt'}")
-                return 0
+                return 0 if success else 1
             time.sleep(poll)
     finally:
         if started_worker:
@@ -300,6 +292,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--to", dest="end", help="结束日期 YYYY-MM-DD")
     run.add_argument("--out", default="outputs", help="结果根目录，默认当前项目的 outputs/")
     run.add_argument("--poll", type=int, default=20, help="进度轮询秒数")
+    batch_cli.add_options(run)
     run.set_defaults(func=cmd_run)
     return parser
 
@@ -308,6 +301,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args))
+    except batch_cli.PreflightError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.exit_code
     except KeyboardInterrupt:
         print("已中断", file=sys.stderr)
         return 130

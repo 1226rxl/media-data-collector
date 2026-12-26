@@ -14,6 +14,8 @@ import asyncio
 import os
 import sys
 import argparse
+import re
+from urllib.parse import parse_qs, urlsplit
 import json
 from contextlib import AsyncExitStack
 from hashlib import sha256
@@ -31,7 +33,9 @@ from utils.paths import get_project_root
 # 从项目根目录加载 .env
 load_dotenv(get_project_root() / ".env")
 
+from app.constants import DEFAULT_SORT_BY
 from scraper.browser import BrowserSession
+from scraper.preflight import Event, PreflightError, add_options, check_daily_totals
 from scraper.collection import collect_day, collect_days, open_checkpoint, resolve_day_concurrency
 from scraper.runtime import open_api_client
 from storage.writer import save, save_excel
@@ -101,6 +105,105 @@ async def intercept_search_query(session: BrowserSession, search_id: str) -> boo
         return False
 
 
+def parse_search_id(value: str) -> str:
+    value = value.strip()
+    if re.fullmatch(r"[0-9]+", value):
+        return value
+    url = urlsplit(value)
+    ids = parse_qs(url.query, keep_blank_values=True).get("searchId", [])
+    if (url.scheme == "https" and url.hostname == "app.meltwater.com"
+            and url.path.rstrip("/") == "/a/explore/results" and len(ids) == 1
+            and re.fullmatch(r"[0-9]+", ids[0])):
+        return ids[0]
+    raise argparse.ArgumentTypeError("请提供数字 Search ID 或包含唯一 searchId 的融文 Explore 链接")
+
+
+def parse_languages(value: str) -> list[str]:
+    aliases = {"中文(简体)": "zh-Hans", "简体中文": "zh-Hans", "zh-hans": "zh-Hans",
+               "中文(繁体)": "zh-Hant", "繁体中文": "zh-Hant", "zh-hant": "zh-Hant",
+               "英语": "en", "英文": "en", "english": "en"}
+    codes = []
+    value = re.sub(r"(?<=[）)])(?=中文|英语|英文)", ",", value)
+    for part in re.split(r"[,，、\s]+", value.strip()):
+        key = part.lower().replace("（", "(").replace("）", ")")
+        code = aliases.get(key, key)
+        if not re.fullmatch(r"[a-z]{2,3}(?:-[A-Z][a-z]{3})?", code):
+            raise ValueError(f"无法识别语言 {part!r}，请用融文语言代码，例如 zh-Hans,zh-Hant,en")
+        if code not in codes:
+            codes.append(code)
+    return sorted(codes)
+
+
+async def open_search(stack, config, client_settings, search_id, auto_intercept=False):
+    session = await stack.enter_async_context(BrowserSession(config))
+    # 仅在缺文件或显式 --auto-intercept 时重拦；每次重拦会拖很久，易把短时 API token 拖过期
+    query_file = get_data_path(f"intercepted_msearch_{search_id}.json")
+    need_intercept = bool(auto_intercept) or (not query_file.exists())
+
+    logger.info("正在登录 Meltwater...")
+    ok = await session.login()
+    if not ok:
+        logger.error("❌ 登录失败")
+        sys.exit(1)
+    logger.info("✓ 登录成功")
+    logger.info("")
+
+    if need_intercept:
+        if not query_file.exists():
+            logger.info(f"⚠️  未找到 search_id={search_id} 的查询配置文件")
+            logger.info("   将自动拦截查询配置...")
+        else:
+            logger.info("按 --auto-intercept 强制重新拦截查询配置...")
+        intercept_ok = await intercept_search_query(session, search_id)
+        if not intercept_ok:
+            logger.error("❌ 拦截查询配置失败")
+            logger.error("请确认保存搜索可用且当前账号有权访问，再用 --auto-intercept 重试")
+            sys.exit(1)
+        logger.info("")
+    else:
+        logger.info(f"✓ 复用查询配置: intercepted_msearch_{search_id}.json")
+        logger.info("")
+
+    # 创建API客户端
+    api_client = await stack.enter_async_context(open_api_client(session, client_settings))
+    api_client.verification_search_id = search_id
+
+    # 确保有有效的token（会自动检查缓存，只在需要时才登录）
+    token_ok = await api_client.ensure_token()
+    if not token_ok:
+        logger.error("❌ 获取token失败")
+        sys.exit(1)
+
+    logger.info("")
+
+    # 加载拦截的查询配置
+    query_file = get_data_path(f"intercepted_msearch_{search_id}.json")
+    custom_query = None
+
+    if query_file.exists():
+        logger.info(f"正在加载查询配置: intercepted_msearch_{search_id}.json")
+        try:
+            with open(query_file, "r", encoding="utf-8") as f:
+                real_query = json.load(f)
+
+            # 挑选可回放的结果查询（operation=None），兼容旧的多请求文件
+            picked = pick_replayable_msearch_body([real_query])
+            if picked is not None:
+                custom_query = picked
+                logger.info("✓ 查询配置加载成功")
+            else:
+                logger.warning("⚠️  查询配置中无可回放的结果查询（全是 ai-analysis），将使用 savedSearch 方式")
+        except Exception as e:
+            logger.warning(f"⚠️  加载查询配置失败: {e}")
+            logger.warning("   将使用 savedSearch 方式")
+    else:
+        logger.warning(f"⚠️  查询配置文件不存在，将使用 savedSearch 方式")
+
+    logger.info("")
+
+    return api_client, custom_query
+
+
 async def download_data(
     search_id: str = None,
     from_date: datetime = None,
@@ -111,12 +214,16 @@ async def download_data(
     mw_operators: str = None,
     sources: str = None,
     countries: str = None,
-    sort_by: str = "date",
+    sort_by: str = DEFAULT_SORT_BY,
     page_size: int = None,
     resume: bool = False,
     split_dense: bool = False,
     day_concurrency: int = None,
     out: str = None,
+    languages: str = None,
+    preserve_search: bool = False,
+    preflight_only: bool = False,
+    accept_daily_cap: str = None,
 ):
     """
     仅下载数据，不进行AI分析
@@ -133,6 +240,13 @@ async def download_data(
         keywords: 宽松模式关键词（与 mw_operators 互斥）
         mw_operators: 融文UI语法严格模式表达式（与 keywords 互斥）
     """
+    if preserve_search:
+        if not search_id or any((keywords, mw_operators, sources, countries, languages)):
+            raise ValueError("--preserve-search 需要指定 Search ID，且不能同时传入检索词、平台、国家或语言")
+    for expression in (keywords, mw_operators):
+        if expression is not None and not expression.strip():
+            raise ValueError("检索词为空，不能退回链接中的旧检索式")
+    language_list = parse_languages(languages) if languages is not None else None
     config = load_config()
     destination = output_root(out)
     worker_cfg = config.get("worker", {})
@@ -174,92 +288,48 @@ async def download_data(
     else:
         logger.info(f"  关键词: {keywords if keywords else '（使用搜索预设）'}")
     logger.info(f"  每日上限: {DAILY_CAP} 条（唯一采集限制）")
-    logger.info(f"  平台来源: {sources if sources else '全部'}")
-    logger.info(f"  国家过滤: {countries if countries else '全部'}")
+    if preserve_search:
+        logger.info("  保留保存搜索的检索词和筛选条件")
+    else:
+        logger.info(f"  平台来源: {sources if sources else '全部'}")
+        logger.info(f"  国家过滤: {countries if countries else '全部'}")
+    if language_list:
+        logger.info(f"  语言过滤: {', '.join(language_list)}")
     logger.info(f"  排序方式: {sort_by}")
     logger.info("")
 
     # 解析平台来源列表
     source_list = [s.strip() for s in sources.split(",")] if sources else None
+    if source_list == ["新闻"]:
+        source_list = ["news"]
 
     # 解析国家列表
     country_list = [c.strip() for c in countries.split(",")] if countries else None
 
     # 启动浏览器会话
     async with AsyncExitStack() as stack:
-        session = await stack.enter_async_context(BrowserSession(config))
-        # 仅在缺文件或显式 --auto-intercept 时重拦；每次重拦会拖很久，易把短时 API token 拖过期
-        query_file = get_data_path(f"intercepted_msearch_{search_id}.json")
-        need_intercept = bool(auto_intercept) or (not query_file.exists())
+        api_client, custom_query = await open_search(stack, config, client_settings, search_id, auto_intercept)
+        query = dict(search_id=search_id, custom_query=custom_query, keywords=keywords,
+                     mw_operators=mw_operators, sources=source_list, countries=country_list,
+                     sort_by=sort_by, languages=language_list,
+                     scope_mode="saved" if preserve_search else "auto")
+        await check_daily_totals(api_client, [Event(str(search_id), from_date, to_date, query)],
+                                 accepted=accept_daily_cap)
+        if preflight_only:
+            return
 
-        logger.info("正在登录 Meltwater...")
-        ok = await session.login()
-        if not ok:
-            logger.error("❌ 登录失败")
-            sys.exit(1)
-        logger.info("✓ 登录成功")
-        logger.info("")
-
-        if need_intercept:
-            if not query_file.exists():
-                logger.info(f"⚠️  未找到 search_id={search_id} 的查询配置文件")
-                logger.info("   将自动拦截查询配置...")
-            else:
-                logger.info("按 --auto-intercept 强制重新拦截查询配置...")
-            intercept_ok = await intercept_search_query(session, search_id)
-            if not intercept_ok:
-                logger.error("❌ 拦截查询配置失败")
-                logger.error("请确认保存搜索可用且当前账号有权访问，再用 --auto-intercept 重试")
-                sys.exit(1)
-            logger.info("")
-        else:
-            logger.info(f"✓ 复用查询配置: intercepted_msearch_{search_id}.json")
-            logger.info("")
-
-        # 创建API客户端
-        api_client = await stack.enter_async_context(open_api_client(session, client_settings))
-        api_client.verification_search_id = search_id
-
-        # 确保有有效的token（会自动检查缓存，只在需要时才登录）
-        token_ok = await api_client.ensure_token()
-        if not token_ok:
-            logger.error("❌ 获取token失败")
-            sys.exit(1)
-        
-        logger.info("")
-        
-        # 加载拦截的查询配置
-        query_file = get_data_path(f"intercepted_msearch_{search_id}.json")
-        custom_query = None
-        
-        if query_file.exists():
-            logger.info(f"正在加载查询配置: intercepted_msearch_{search_id}.json")
-            try:
-                with open(query_file, "r", encoding="utf-8") as f:
-                    real_query = json.load(f)
-
-                # 挑选可回放的结果查询（operation=None），兼容旧的多请求文件
-                picked = pick_replayable_msearch_body([real_query])
-                if picked is not None:
-                    custom_query = picked
-                    logger.info("✓ 查询配置加载成功")
-                else:
-                    logger.warning("⚠️  查询配置中无可回放的结果查询（全是 ai-analysis），将使用 savedSearch 方式")
-            except Exception as e:
-                logger.warning(f"⚠️  加载查询配置失败: {e}")
-                logger.warning("   将使用 savedSearch 方式")
-        else:
-            logger.warning(f"⚠️  查询配置文件不存在，将使用 savedSearch 方式")
-        
-        logger.info("")
-        
         checkpoint = None
         if resume:
             identity = json.dumps(
-                [2, str(destination), os.environ.get("MELTWATER_ACCOUNT_ID"),
+                [3 if (keywords or mw_operators or country_list or source_list) else 2,
+                 str(destination), os.environ.get("MELTWATER_ACCOUNT_ID"),
                  config.get("auth", {}).get("username"), search_id,
                  from_date.isoformat(), to_date.isoformat(), keywords, mw_operators,
-                 source_list, country_list, sort_by, split_dense, custom_query],
+                 source_list, country_list, sort_by, split_dense, custom_query,
+                 *([{"languages": language_list}] if language_list else []),
+                 *(["saved-filters-v1"] if preserve_search else
+                   ["explicit-query-v1"] if keywords or mw_operators else
+                   ["title-news-v1"] if source_list and [s.lower() for s in source_list] == ["news"] else [])],
                 sort_keys=True, ensure_ascii=False,
             )
             key = sha256(identity.encode("utf-8")).hexdigest()
@@ -270,10 +340,8 @@ async def download_data(
             logger.info(f"第 {idx}/{len(date_ranges)} 批: {day_start} 到 {day_end} (北京时间)")
             return await collect_day(
                 api_client, day_start, day_end,
-                checkpoint=checkpoint, split_dense=split_dense,
-                search_id=search_id, limit=page_size, custom_query=custom_query,
-                keywords=keywords, mw_operators=mw_operators, sources=source_list,
-                countries=country_list, sort_by=sort_by,
+                checkpoint=checkpoint, split_dense=split_dense, require_complete=True,
+                limit=page_size, **query,
                 fallback_limit=int(worker_cfg.get("page_limit_fallback", 100)),
             )
 
@@ -355,8 +423,8 @@ def main():
     
     parser.add_argument(
         "--search-id",
-        type=str,
-        help="搜索ID（默认从config.yaml读取）"
+        type=parse_search_id,
+        help="数字 Search ID 或融文 Explore 结果链接（默认从配置读取）"
     )
     
     parser.add_argument(
@@ -370,7 +438,7 @@ def main():
         "--to",
         dest="to_date",
         type=str,
-        help="结束日期，格式: YYYY-MM-DD 或 YYYY-MM-DD HH:MM（默认：今日23:59）"
+        help="结束日期，单写日期包含当天至 23:59:59，显式 HH:MM 或 HH:MM:SS 按原时间截止"
     )
     
     parser.add_argument(
@@ -387,6 +455,8 @@ def main():
         help="自动拦截查询配置（如果查询文件不存在，会自动拦截）"
     )
 
+    parser.add_argument("--preserve-search", action="store_true",
+                        help="明确复现保存搜索的检索词和筛选，仅调整采集时间、排序与分页")
     kw_group = parser.add_mutually_exclusive_group()
     kw_group.add_argument(
         "--keywords",
@@ -408,6 +478,8 @@ def main():
         help="指定平台来源，逗号分隔。如: --sources youtube,twitter,facebook,instagram,tiktok,reddit"
     )
 
+    parser.add_argument("--languages", help="语言代码或名称，用逗号分隔，例如 zh-Hans,zh-Hant,en")
+
     parser.add_argument(
         "--countries",
         type=str,
@@ -418,9 +490,9 @@ def main():
     parser.add_argument(
         "--sort",
         type=str,
-        default="date",
+        default=DEFAULT_SORT_BY,
         choices=["reach", "date", "relevance", "engagement", "social_echo", "views", "sentiment"],
-        help="排序方式（默认：reach）。可选: reach, date, relevance, engagement, social_echo, views, sentiment"
+        help="按日排序，默认按相关性降序（%(default)s）"
     )
 
     parser.add_argument("--out", help="结果根目录，默认当前项目的 outputs/")
@@ -431,6 +503,7 @@ def main():
     parser.add_argument("--day-concurrency", type=int, choices=[1, 2, 3, 4], default=None,
                         help="跨天并发数，默认读取配置，最多 4 天")
 
+    add_options(parser)
     args = parser.parse_args()
     
     # 打印欢迎信息
@@ -449,6 +522,8 @@ def main():
             from_date = parse_date(args.from_date)
         if args.to_date:
             to_date = parse_date(args.to_date)
+            if " " not in args.to_date:
+                to_date = to_date.replace(hour=23, minute=59, second=59)
     except ValueError as e:
         print()
         print(f"❌ 日期格式错误: {e}")
@@ -465,6 +540,10 @@ def main():
             mw_operators=args.mw_operators,
             sources=args.sources,
             countries=args.countries,
+            languages=args.languages,
+            preserve_search=args.preserve_search,
+            preflight_only=args.preflight_only,
+            accept_daily_cap=args.accept_daily_cap,
             sort_by=args.sort,
             page_size=args.page_size,
             resume=args.resume,
@@ -473,6 +552,9 @@ def main():
             out=args.out,
         ))
         return 0
+    except PreflightError as exc:
+        print(str(exc), file=sys.stderr)
+        return exc.exit_code
     except KeyboardInterrupt:
         print()
         print("⚠️  用户中断执行")

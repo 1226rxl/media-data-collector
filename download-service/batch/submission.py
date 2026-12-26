@@ -56,7 +56,8 @@ def render_note(manifest: dict[str, Any], events: list[dict[str, Any]]) -> str:
                 f"关键词 {event['keyword']}",
                 f"时间范围 {event['start']} 至 {event['end']}",
                 f"状态 {event['status']}",
-                f"条数 {event['items']}",
+                f"入库条数（窗口合计） {event['items']}",
+                f"导出条数（去重后） {event.get('exported', '未核验')}",
                 f"xlsx {event['xlsx']}",
             ]
         )
@@ -131,6 +132,8 @@ def format_progress_line(event: dict[str, Any]) -> str:
     xlsx = event.get("xlsx") or ""
     detail = (event.get("detail") or "").strip()
     base = f"{name}  |  {status}  |  已入库 {items}  |  {xlsx}"
+    if "exported" in event:
+        base += f"  |  导出 {event['exported']}"
     if detail:
         return f"{base}  |  {detail}"
     return base
@@ -194,25 +197,20 @@ def event_rollup(
     ready = [
         item["task_id"]
         for item in windows
-        if item.get("status") == "completed" and int(item.get("items") or 0) > 0 and item.get("task_id")
+        if item.get("status") in {"completed", "partial"} and int(item.get("items") or 0) > 0 and item.get("task_id")
     ]
     errors = [
         f"{item.get('start')}~{item.get('end')} {item.get('status')} {item.get('error') or ''}".strip()
         for item in windows
-        if not (item.get("status") == "completed" and int(item.get("items") or 0) > 0)
+        if item.get("status") != "completed" or item.get("error")
     ]
-    if not ready:
-        return {
-            "status": "未获取到数据",
-            "items": 0,
-            "xlsx": "未生成",
-            "detail": "；".join(errors),
-            "ready_ids": [],
-        }
-    detail = "；".join(errors)
-    if xlsx_exists:
-        return {"status": "已完成", "items": items, "xlsx": "已写出", "detail": detail, "ready_ids": ready}
-    return {"status": "已完成", "items": items, "xlsx": "待写出", "detail": detail, "ready_ids": ready}
+    if errors:
+        status = "部分成功" if ready else "失败（未获取到数据）"
+    else:
+        status = "已完成" if ready else "零命中"
+    xlsx = ("已写出" if xlsx_exists else "待写出") if ready else "未生成"
+    return {"status": status, "items": items, "xlsx": xlsx,
+            "detail": "；".join(errors), "ready_ids": ready}
 
 
 def list_submission_dirs(out_root: Path, *, limit: int = 20) -> list[Path]:

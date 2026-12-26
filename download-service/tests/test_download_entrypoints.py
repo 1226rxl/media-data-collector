@@ -67,6 +67,7 @@ def test_entrypoints_share_parallel_runtime_and_keep_day_order(entrypoint, tmp_p
     monkeypatch.setattr(module, "save", lambda items, config: captured.extend(items) or "result.json")
     monkeypatch.setattr(helpers, "pick_replayable_msearch_body", lambda bodies: bodies[0])
     if entrypoint == "cli":
+        monkeypatch.setattr(download_only, "check_daily_totals", AsyncMock())
         monkeypatch.setattr(download_only, "pick_replayable_msearch_body", lambda bodies: bodies[0])
         asyncio.run(download_only.download_data(
             search_id="x", from_date=datetime(2026, 1, 1),
