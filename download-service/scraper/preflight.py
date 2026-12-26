@@ -71,6 +71,9 @@ async def check_daily_totals(client, events, *, accepted=None):
                     start=0, limit=1, sort_by=query["sort_by"], prepared_query=prepared, quiet=True,
                 ), timeout=client.MSEARCH_TIMEOUT)
                 total = read_total(data)
+            except PermissionError as exc:
+                code = "QUOTA_EXCEEDED" if str(exc).startswith("[QUOTA_EXCEEDED]") else "ACCESS_DENIED"
+                raise PreflightError(f"[{code}] 事件 {index} {event.name} {day} 已暂停，请核对权限和额度。") from exc
             except Exception as exc:
                 raise PreflightError(f"预检失败，已暂停。事件 {index} {event.name} {day}，"
                                      f"请检查查询模板或服务状态（{type(exc).__name__}）") from exc

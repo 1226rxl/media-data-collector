@@ -27,6 +27,7 @@ load_dotenv(_ROOT / ".env.standalone", override=True)
 
 from batch import cli as batch_cli
 from utils.paths import output_root
+from scraper.session_store import browser_mode
 
 
 def _standalone_env() -> dict[str, str]:
@@ -57,6 +58,10 @@ def _standalone_env() -> dict[str, str]:
     env["PYTHONUTF8"] = "1"
     if not (env.get("STANDALONE_API_KEY") or env.get("DOWNLOAD_API_KEY")):
         raise RuntimeError("请配置 STANDALONE_API_KEY 或 DOWNLOAD_API_KEY")
+    if browser_mode():
+        env.update(MDC_AUTH_MODE="browser", MELTWATER_USERNAME="", MELTWATER_PASSWORD="",
+                   MELTWATER_SEARCH_ID="", MELTWATER_ACCOUNT_ID="", MDC_PROFILE="")
+        return env
     if not (env.get("MELTWATER_USERNAME") and env.get("MELTWATER_PASSWORD")):
         raise RuntimeError("请配置 MELTWATER_USERNAME / MELTWATER_PASSWORD")
     if not env.get("MELTWATER_ACCOUNT_ID", "").strip() or not env.get("MELTWATER_SEARCH_ID", "").strip():
@@ -205,9 +210,18 @@ def cmd_run(args: argparse.Namespace) -> int:
     api_base = env["STANDALONE_API_BASE"].rstrip("/")
     out_root = output_root(args.out)
     jobs, label = batch_cli.load_submission(args)
+    if browser_mode():
+        if os.name != "nt" and not args.preflight_only:
+            raise RuntimeError("本机浏览器批量任务需要 Windows 加密会话。其他系统请使用 direct。")
+        os.environ["MELTWATER_SEARCH_ID"] = args.search_id or ""
     batch_cli.check_batch(args, jobs)
     if args.preflight_only:
         return 0
+    if browser_mode():
+        for key in ("MELTWATER_SEARCH_ID", "MELTWATER_ACCOUNT_ID", "MDC_PROFILE"):
+            if not os.environ.get(key):
+                raise RuntimeError("未能验证本机账户，未启动批量任务。")
+            env[key] = os.environ[key]
     log_dir = _ROOT / "data" / "local_run"
     started_api = False
     started_worker = False
@@ -292,6 +306,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--to", dest="end", help="结束日期 YYYY-MM-DD")
     run.add_argument("--out", default="outputs", help="结果根目录，默认当前项目的 outputs/")
     run.add_argument("--poll", type=int, default=20, help="进度轮询秒数")
+    from download_only import parse_search_id
+    run.add_argument("--search-id", type=parse_search_id, help="本机浏览器登录使用的保存搜索链接或数字 ID")
     batch_cli.add_options(run)
     run.set_defaults(func=cmd_run)
     return parser

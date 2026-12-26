@@ -111,8 +111,10 @@ def test_launcher_preserves_project_and_arguments(tmp_path, monkeypatch):
     args = ["run", "--excel", "输入 文件.xlsx", "--out", "我的 输出"]
     assert run.main(["--project-dir", str(project), "batch", *args]) == 5
     launch.assert_called_once_with([str(runtime), "-X", "utf8", str(service / "batch/local.py"), *args],
-                                   cwd=project)
+                                   cwd=project, env=launch.call_args.kwargs["env"])
+    assert launch.call_args.kwargs["env"]["MDC_AUTH_MODE"] == "browser"
+    assert not launch.call_args.kwargs["env"]["MELTWATER_PASSWORD"]
     (tmp_path / "service-path.txt").write_text(str(tmp_path / "missing"), encoding="utf-8")
     assert run.main(["--bundled", "direct", "--help"]) == 5
     with pytest.raises(SystemExit):
-        run.main(["direct", "--help"])
+        run.main(["--auth-mode", "env", "direct", "--help"])

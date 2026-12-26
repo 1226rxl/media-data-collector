@@ -10,7 +10,7 @@ python $runner direct --search-id '实际ID' --preserve-search --from 2026-11-01
 python $runner direct --mw-operators '"海洋" AND ("合作" OR "治理")' --from '2026-11-01 00:00:00' --to '2026-11-07 23:59:59' --sources 'twitter,news' --countries 'jp,us' --sort relevance --format json --resume
 ```
 
-`实际ID` 需替换为用户提供的真实值，融文 Explore 链接中可从 `searchId` 参数提取。发布版从 `.env` 的 `MELTWATER_ACCOUNT_ID` 选择账号，并从 `MELTWATER_SEARCH_ID` 读取默认 Search ID。用户也可以直接提供 `--search-id` 覆盖默认值。已有服务按其 `config.yaml` 配置运行。全部检索表达式作为一个参数传入。
+`实际ID` 需替换为本人授权的搜索，可直接传 Explore 链接。默认通过内置浏览器会话验证账户，不读取旧账号。未传搜索时先尝试最近使用的搜索，首次可在官方页面登录后打开一个保存搜索。全部检索表达式作为一个参数传入。
 
 | 参数 | 用途 |
 |---|---|
@@ -58,7 +58,7 @@ python $runner direct --mw-operators '"海洋" AND ("合作" OR "治理")' --fro
 
 先按 [Skill 采集确认与预检规则](../SKILL.md) 等待确认。程序在创建下载断点前输出逐日的 `DAILY_TOTAL`。退出码 3 表示已暂停等待用户决定，4 表示每日统计未完成，均不应当作普通下载中断自动重新提交。超限暂停期间原有断点不变。用户只要求统计时即使未超限也不下载。
 
-登录由 `BrowserSession` 完成。短时 Token 通过 `ensure_token()` 验证刷新。当前默认每任务最多 4 个在途 HTTP 请求、起始间隔 0.5 秒，403/429 等限流触发共享至少 30 秒冷却。保持既有策略，避免连续重复登录。
+浏览器模式使用 `DesktopSession` 核实本次搜索，认证只在当前任务中使用，已加密保存的会话可供后续任务恢复。旧模式仍使用 `BrowserSession`。当前默认每任务最多 4 个在途 HTTP 请求、起始间隔 0.5 秒，遇到 403 或已识别的额度耗尽错误时停止，避免再次提交。临时 429 限流触发共享至少 30 秒冷却。
 
 直接下载默认检查分页连续性。`--resume` 另将分页及游标保存在内置服务 `data/<账号摘要>/resume_<hash>.sqlite`，用 `.lock.sqlite` 防止同条件重复运行。外部服务路径以其实际配置为准。成功导出后清空断点，保留完整结果。升级前的关键词、平台或国家筛选断点可能包含旧查询范围，新版另建断点，不能将旧数据直接拼入。
 

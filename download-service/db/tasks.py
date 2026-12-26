@@ -1,4 +1,5 @@
 """DownloadTask 队列与状态"""
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from uuid import UUID
@@ -15,6 +16,7 @@ from app.constants import (
 from app.validation import inclusive_calendar_days, validate_date_range
 from db.models import DownloadDocumentTask, DownloadTask, TaskStatus
 from db.session import get_db_session
+from scraper.session_store import browser_mode
 
 
 def create_task(
@@ -156,10 +158,18 @@ def reset_stuck_tasks() -> list[UUID]:
 
 
 def claim_next_pending_task() -> Optional[DownloadTask]:
+    # Keep legacy queue jobs and desktop profiles isolated even when sharing a DB.
+    profile = DownloadTask.request_payload["desktop_profile"].astext
+    allowed = profile.is_(None)
+    if browser_mode():
+        expected = os.environ.get("MDC_PROFILE")
+        if not expected:
+            raise RuntimeError("未验证本机队列所属账户。")
+        allowed = profile == expected
     with get_db_session() as session:
         task = session.scalars(
             select(DownloadTask)
-            .where(DownloadTask.status == TaskStatus.pending)
+            .where(DownloadTask.status == TaskStatus.pending, allowed)
             .order_by(DownloadTask.created_at.asc())
             .limit(1)
             .with_for_update(skip_locked=True)

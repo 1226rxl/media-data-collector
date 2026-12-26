@@ -17,6 +17,9 @@ def load_config(path: str = None) -> dict:
     def replace_env_vars(match):
         var = match.group(1)
         value = os.environ.get(var, "")
+        if os.environ.get("MDC_AUTH_MODE") == "browser" and var in {
+                "MELTWATER_USERNAME", "MELTWATER_PASSWORD", "MELTWATER_SEARCH_ID"}:
+            return ""
         if not value:
             logger.warning(f"Environment variable {var} not set")
         return value

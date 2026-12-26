@@ -15,7 +15,7 @@ import venv
 ROOT = Path(__file__).resolve().parent
 NAME = "media-data-collector"
 SERVICE_FILES = (
-    "main.py", "api.py", "download_only.py", "worker.py", "config.yaml",
+    "main.py", "api.py", "account.py", "download_only.py", "worker.py", "config.yaml",
     "environment.yml", "requirements.txt", "requirements.lock.txt",
     "requirements-dev.txt", "alembic.ini", "docker-compose.yml",
     ".env.example", ".env.standalone.example", "scripts/init_standalone_db.py",
@@ -155,7 +155,7 @@ def main():
 
     print(f"Skill installed: {destination}")
     print(f"Bundled download service: {service}")
-    print("Fill MELTWATER_USERNAME, MELTWATER_PASSWORD, MELTWATER_ACCOUNT_ID and MELTWATER_SEARCH_ID in download-service/.env.")
+    print("使用 run.py auth doctor 检查安装。auth login 仅验收网页登录，auth verify 核验保存搜索。")
     print("Reopen Codex or start a new conversation and use $media-data-collector.")
 
 

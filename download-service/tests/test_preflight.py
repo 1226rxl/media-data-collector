@@ -9,7 +9,7 @@ import pytest
 import download_only
 from batch import cli, local
 from scraper.api_client import MeltwaterAPIClient
-from scraper.preflight import DailyLimitExceeded, read_total
+from scraper.preflight import DailyLimitExceeded, PreflightError, read_total
 from tests.test_news_title import synthetic_template
 
 
@@ -40,6 +40,37 @@ def direct(**options):
                 to_date=datetime(2025, 12, 3, 8), keywords="test", languages="en")
     args.update(options)
     asyncio.run(download_only.download_data(**args))
+
+
+def test_one_day_news_example_preflight_only(offline, capsys, tmp_path):
+    from tests.test_news_title import EXPRESSION, LANGUAGES, assert_scope
+    post = offline(7)
+    direct(from_date=datetime(2025, 12, 1), to_date=datetime(2025, 12, 1, 23, 59, 59),
+           keywords=None, mw_operators=EXPRESSION, sources="news", languages=LANGUAGES,
+           preflight_only=True)
+    post.assert_awaited_once()
+    query = post.await_args.args[0]
+    day = assert_scope(query)
+    assert day["from"] == "2025-11-30T16:00:00.000Z"
+    assert day["to"] == "2025-12-01T15:59:59.999Z"
+    pagination = query["requests"][0]["request"]["pagination"]
+    assert pagination["sort"] == {"on": "relevance", "order": "desc"}
+    assert pagination["limit"] == 1
+    assert "DAILY_TOTAL=" in capsys.readouterr().out
+    download_only.collect_day.assert_not_awaited()
+    download_only.open_checkpoint.assert_not_called()
+    assert not (tmp_path / "outputs").exists()
+
+
+def test_preflight_denial_is_not_a_zero_count(offline, capsys):
+    post = offline()
+    post.side_effect = PermissionError("[ACCESS_DENIED] private-detail")
+    with pytest.raises(PreflightError, match="ACCESS_DENIED") as error:
+        direct()
+    assert "private-detail" not in str(error.value)
+    post.assert_awaited_once()
+    assert "DAILY_TOTAL=" not in capsys.readouterr().out
+    download_only.collect_day.assert_not_awaited()
 
 
 def test_over_limit_collects_every_total_before_pausing(offline, capsys, tmp_path):

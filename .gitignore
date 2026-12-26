@@ -12,6 +12,7 @@ python-path.txt
 outputs/
 *.sqlite3
 *.zip
+*.enc
 *.pem
 *.key
 .mdc-venv

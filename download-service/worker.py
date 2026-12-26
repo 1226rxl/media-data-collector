@@ -108,15 +108,17 @@ async def run_once(config: dict) -> bool:
         except Exception as e:
             err = e
             logger.error(f"任务 {task.id} 失败: {e}")
-            if "429" in str(e) or "403" in str(e):
+            if "429" in str(e) and not isinstance(e, PermissionError):
                 redis_ctl.set_rate_limit_cooldown(int(w.get("rate_limit_cooldown_minutes", 30)))
 
         linked = doc_repo.count_documents_for_task(task.id)
         count = max(int(count or 0), int(linked or 0))
 
         if err:
-            code = "RATE_LIMITED" if "429" in str(err) or "403" in str(err) else "ERROR"
-            if task.caller_id == STANDALONE_CALLER_ID:
+            code = "RATE_LIMITED" if "429" in str(err) else "ERROR"
+            if isinstance(err, PermissionError):
+                code = "QUOTA_EXCEEDED" if str(err).startswith("[QUOTA_EXCEEDED]") else "ACCESS_DENIED"
+            if task.caller_id == STANDALONE_CALLER_ID or isinstance(err, PermissionError):
                 task_repo.fail_task(task.id, str(err), error_code=code, items_count=count)
             elif count > 0:
                 logger.warning(f"任务 {task.id} 异常但已有 {count} 条，标为 completed")

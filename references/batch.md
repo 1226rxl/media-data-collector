@@ -6,7 +6,7 @@
 
 先按 [Skill 采集确认与预检规则](../SKILL.md) 等待确认。批量任务在启动本次 Worker 和提交前逐事件检查每天的命中量。任何事件超限都将暂停整批，保留各日统计输出。仅统计时加 `--preflight-only`。用户明确接受缺口后，使用原清单和 `--accept-daily-cap <预检编号>` 重新运行。程序会复查超限情况。远程任务在与 Worker 使用相同账号及配置的服务器运行预检。
 
-在目标项目根目录执行。以下 `$runner` 为 README.md 配置的 `run.py` 绝对路径。批量模式要求 Docker Desktop（或 Docker Engine/Compose）、Postgres、Redis，以及已配置的 `.env` 和 `.env.standalone`。发布版需在 `.env` 填写自己的 Account ID 与默认 Search ID。后者的数据库应指向 `download_standalone_db`、`STANDALONE_MODE=1`、`REDIS_KEY_PREFIX=standalone` 和默认本机 API `127.0.0.1:18001`。
+在目标项目根目录执行。以下 `$runner` 为 README.md 配置的 `run.py` 绝对路径。浏览器模式需 Windows、Docker Desktop（或 Docker Engine/Compose）、Postgres 和 Redis。可传 `--search-id <结果链接或数字ID>`，没有链接时用最近搜索或登录后选择。预检完成后将搜索 ID 与当前会话绑定，Worker 无法恢复该会话时停止。先重新登录并核验任务进度，再补采。安装器自动生成 `.env` 和 `.env.standalone`。后者的数据库应指向 `download_standalone_db`、`STANDALONE_MODE=1`、`REDIS_KEY_PREFIX=standalone` 和默认本机 API `127.0.0.1:18001`。
 
 ```powershell
 python $runner batch run --name '示例事件' --keyword '("海洋" OR "海事") AND "合作"' --from 2026-11-01 --to 2026-11-07

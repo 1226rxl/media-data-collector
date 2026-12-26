@@ -35,6 +35,7 @@ load_dotenv(get_project_root() / ".env")
 
 from app.constants import DEFAULT_SORT_BY
 from scraper.browser import BrowserSession
+from scraper.session_store import browser_mode
 from scraper.preflight import Event, PreflightError, add_options, check_daily_totals
 from scraper.collection import collect_day, collect_days, open_checkpoint, resolve_day_concurrency
 from scraper.runtime import open_api_client
@@ -135,6 +136,15 @@ def parse_languages(value: str) -> list[str]:
 
 
 async def open_search(stack, config, client_settings, search_id, auto_intercept=False):
+    if browser_mode():
+        from scraper.desktop import DesktopSession
+        session = await stack.enter_async_context(DesktopSession(search_id))
+        client = await stack.enter_async_context(open_api_client(session, client_settings))
+        client.verification_search_id = session.search_id
+        if not await client.ensure_token():
+            raise RuntimeError("融文认证未完成。请检查登录状态和搜索权限。")
+        return client, session.template
+
     session = await stack.enter_async_context(BrowserSession(config))
     # 仅在缺文件或显式 --auto-intercept 时重拦；每次重拦会拖很久，易把短时 API token 拖过期
     query_file = get_data_path(f"intercepted_msearch_{search_id}.json")
@@ -260,13 +270,13 @@ async def download_data(
     logger.add(sys.stderr, level="INFO", format="{time:HH:mm:ss} | {message}")
     
     # 如果没有指定search_id，从配置文件读取
-    if search_id is None:
+    if not browser_mode() and search_id is None:
         search_id = config.get("scraper", {}).get("search_id")
-    if not search_id:
+    if not browser_mode() and not search_id:
         raise ValueError("请配置 MELTWATER_SEARCH_ID，或提供 --search-id")
-    if not os.environ.get("MELTWATER_ACCOUNT_ID", "").strip():
+    if not browser_mode() and not os.environ.get("MELTWATER_ACCOUNT_ID", "").strip():
         raise ValueError("请在 .env 配置 MELTWATER_ACCOUNT_ID")
-    if "auth" in config and not all(config["auth"].get(k) for k in ("username", "password")):
+    if not browser_mode() and "auth" in config and not all(config["auth"].get(k) for k in ("username", "password")):
         raise ValueError("请在服务 .env 中设置 MELTWATER_USERNAME 和 MELTWATER_PASSWORD")
     
     # 设置默认日期范围：今日 00:00 到 23:59（北京时间）
@@ -279,7 +289,7 @@ async def download_data(
         raise ValueError("开始日期晚于结束日期")
     
     logger.info(f"下载参数:")
-    logger.info(f"  Search ID: {search_id}")
+    logger.info(f"  Search ID: {search_id or '本机最近搜索或窗口中选择'}")
     logger.info(f"  时间范围: {from_date.strftime('%Y-%m-%d %H:%M')} 到 {to_date.strftime('%Y-%m-%d %H:%M')} (北京时间)")
     logger.info(f"  输出格式: {output_format}")
     logger.info(f"  自动拦截: {'是' if auto_intercept else '否'}")
@@ -309,6 +319,8 @@ async def download_data(
     # 启动浏览器会话
     async with AsyncExitStack() as stack:
         api_client, custom_query = await open_search(stack, config, client_settings, search_id, auto_intercept)
+        if browser_mode():
+            search_id = api_client.verification_search_id
         query = dict(search_id=search_id, custom_query=custom_query, keywords=keywords,
                      mw_operators=mw_operators, sources=source_list, countries=country_list,
                      sort_by=sort_by, languages=language_list,
@@ -424,7 +436,7 @@ def main():
     parser.add_argument(
         "--search-id",
         type=parse_search_id,
-        help="数字 Search ID 或融文 Explore 结果链接（默认从配置读取）"
+        help="数字 Search ID 或融文 Explore 链接，浏览器模式默认尝试最近一次已验证的搜索"
     )
     
     parser.add_argument(
@@ -561,6 +573,9 @@ def main():
         return 130
     except Exception as e:
         print()
+        if browser_mode():
+            print(f"[ERROR] {e if isinstance(e, (ValueError, RuntimeError)) else type(e).__name__}")
+            return 1
         print(f"[ERROR] {e}")
         import traceback
         traceback.print_exc()

@@ -25,6 +25,7 @@ from db import documents as doc_repo
 from db import tasks as task_repo
 from db.models import DownloadTask
 from scraper.browser import BrowserSession
+from scraper.session_store import browser_mode
 from scraper.collection import collect_day, collect_days, resolve_day_concurrency
 from scraper.runtime import open_api_client
 from utils.helpers import split_date_range_by_day, to_naive_beijing
@@ -127,7 +128,7 @@ def _load_custom_query(search_id: str) -> dict | None:
 
 def _is_rate_limit_error(exc: BaseException) -> bool:
     text = str(exc)
-    return "429" in text or "403" in text
+    return "429" in text
 
 
 class PageWriteError(RuntimeError):
@@ -181,9 +182,15 @@ async def execute_task(task: DownloadTask, config: dict) -> int:
 
     browser_started = perf_counter()
     async with AsyncExitStack() as stack:
-        session = await stack.enter_async_context(BrowserSession(config))
+        if browser_mode():
+            from scraper.desktop import DesktopSession
+            session = await stack.enter_async_context(DesktopSession(search_id, worker=True))
+            if (task.request_payload or {}).get("desktop_profile") != session.profile:
+                raise RuntimeError("批量任务所属账户与本机会话不匹配。")
+        else:
+            session = await stack.enter_async_context(BrowserSession(config))
         logger.info(f"METRIC task={task.id} browser_start_seconds={perf_counter() - browser_started:.3f}")
-        custom_query = _load_custom_query(search_id)
+        custom_query = session.template if browser_mode() else _load_custom_query(search_id)
         if not custom_query:
             logger.info("未找到 intercept 缓存，登录并拦截...")
             ok = await session.login()
@@ -198,7 +205,10 @@ async def execute_task(task: DownloadTask, config: dict) -> int:
         api_client = await stack.enter_async_context(open_api_client(session, worker_cfg))
         api_client.verification_search_id = search_id
         token_started = perf_counter()
-        if not api_client.load_recent_cached_token():
+        if browser_mode():
+            if not await api_client.ensure_token():
+                raise RuntimeError("本机融文会话失效，请重新登录。")
+        elif not api_client.load_recent_cached_token():
             logger.info("Cached token unavailable or expired; logging in")
             if not await session.login():
                 raise RuntimeError("Meltwater 登录失败")
@@ -259,7 +269,7 @@ async def execute_task(task: DownloadTask, config: dict) -> int:
                     on_page=write_page,
                 )
             except Exception as exc:
-                if _is_rate_limit_error(exc) or isinstance(exc, PageWriteError):
+                if _is_rate_limit_error(exc) or isinstance(exc, (PageWriteError, PermissionError)):
                     raise
                 if standalone:
                     failed_days.append(day_start.date().isoformat())

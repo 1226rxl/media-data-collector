@@ -22,6 +22,7 @@ load_dotenv(_ROOT / ".env")
 load_dotenv(_ROOT / ".env.standalone", override=True)
 
 from app.constants import STANDALONE_CALLER_ID, DEFAULT_SEARCH_ID, DEFAULT_SORT_BY
+from scraper.session_store import browser_mode
 from scraper.preflight import Event, PreflightError, add_options, check_daily_totals
 from batch.export import write_merged_excel
 from utils.paths import output_root, run_directory
@@ -87,6 +88,9 @@ def _submit_window(
         "to_date": end.isoformat(),
         "request_payload": payload,
     }
+    if browser_mode():
+        body["search_id"] = os.environ["MELTWATER_SEARCH_ID"]
+        payload["desktop_profile"] = os.environ["MDC_PROFILE"]
     existing = _find_task(client, api_base, api_key, ref)
     if existing and existing.get("status") in {"pending", "running", "completed", "partial"}:
         return existing
@@ -263,15 +267,18 @@ async def preflight_jobs(jobs, accepted):
     from datetime import datetime, time
     from download_only import load_config, open_search
 
-    if not DEFAULT_SEARCH_ID:
+    sid = os.environ.get("MELTWATER_SEARCH_ID") if browser_mode() else DEFAULT_SEARCH_ID
+    if not browser_mode() and not sid:
         raise PreflightError("缺少批量任务的默认 Search ID，预检已停止")
     config = load_config()
     settings = config.get("worker", {})
     async with AsyncExitStack() as stack:
-        client, template = await open_search(stack, config, settings, DEFAULT_SEARCH_ID)
+        client, template = await open_search(stack, config, settings, sid)
+        if browser_mode():
+            sid = client.verification_search_id
         events = [Event(
             job.name, datetime.combine(job.start, time.min), datetime.combine(job.end, time(23, 59, 59)),
-            dict(search_id=DEFAULT_SEARCH_ID, custom_query=template, keywords=job.keyword_expression,
+            dict(search_id=sid, custom_query=template, keywords=job.keyword_expression,
                  sources=None, countries=None, sort_by=settings.get("sort_by") or DEFAULT_SORT_BY),
         ) for job in jobs]
         await check_daily_totals(client, events, accepted=accepted)

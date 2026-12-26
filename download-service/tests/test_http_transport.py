@@ -42,7 +42,6 @@ def test_http_transport_preserves_results_and_sends_token_without_browser():
 
 @pytest.mark.parametrize("status,payload", [
     (429, {}),
-    (403, {}),
     (200, {"error": {"errorType": "search.rateLimitError"}}),
 ])
 def test_http_rate_limits_use_existing_error_contract(status, payload, monkeypatch):
@@ -59,6 +58,29 @@ def test_http_rate_limits_use_existing_error_contract(status, payload, monkeypat
         assert metadata["_retryable"] is True
         assert metadata["_msearch_error"]
 
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("status,payload,reason", [
+    (403, {}, "ACCESS_DENIED"),
+    (200, {"error": {"errorType": "search.accessDenied"}}, "ACCESS_DENIED"),
+    (200, {"response": {"total": 0, "error": {"code": "QUOTA_EXCEEDED"}}}, "QUOTA_EXCEEDED"),
+    (429, {"error": {"errorType": "search.quotaExceeded"}}, "QUOTA_EXCEEDED"),
+])
+def test_access_block_stops_pagination_and_queued_requests(status, payload, reason):
+    async def run():
+        requests = []
+        def respond(request):
+            requests.append(request)
+            return httpx.Response(status, json=payload)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+            client = MeltwaterAPIClient(None, http_client=http)
+            client.access_token = "test"
+            with pytest.raises(PermissionError, match=reason):
+                await client.msearch_all("x", START, END)
+            with pytest.raises(PermissionError, match=reason):
+                await client.msearch("x", START, END)
+        assert len(requests) == 1
     asyncio.run(run())
 
 

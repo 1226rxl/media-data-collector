@@ -7,6 +7,7 @@ import re
 import sys
 import httpx
 from pathlib import Path
+from urllib.parse import urlsplit
 from time import perf_counter
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timedelta
@@ -86,8 +87,8 @@ class MeltwaterAPIClient:
                             body: text.slice(0, 2000)
                         };
                     }
-                    if (data.error) {
-                        return { ok: false, status: response.status, apiError: data.error };
+                    if (data.error || data.response?.error) {
+                        return { ok: false, status: response.status, apiError: data.error || data.response.error };
                     }
                     const resp = data.response || {};
                     const hits = resp.hits || [];
@@ -158,6 +159,10 @@ class MeltwaterAPIClient:
             raise ValueError("请配置有效的 MELTWATER_ACCOUNT_ID")
         self.verification_search_id = os.environ.get("MELTWATER_SEARCH_ID", "").strip()
         self.page = page
+        self.desktop = getattr(browser_session, "desktop", False) is True
+        if self.desktop:
+            # A 401 can require a new interactive login during a page request.
+            self.MSEARCH_TIMEOUT = 600
         self.browser_session = browser_session  # 保存browser session引用以获取拦截的token
         self.access_token: Optional[str] = None
         self.refresh_token: Optional[str] = None
@@ -172,6 +177,7 @@ class MeltwaterAPIClient:
         self._refresh_lock = asyncio.Lock()
         self._next_request_at = 0.0
         self._cooldown_until = 0.0
+        self._access_block = None
         self._token_generation = 0
         self._failed_refresh_generation = None
         self._page_limit_ceiling = None
@@ -181,6 +187,8 @@ class MeltwaterAPIClient:
             async with self._request_lock:
                 loop = asyncio.get_running_loop()
                 while True:
+                    if self._access_block:
+                        raise PermissionError(self._access_block)
                     if self._refresh_lock.locked():
                         async with self._refresh_lock:
                             pass
@@ -196,7 +204,8 @@ class MeltwaterAPIClient:
             else:
                 result = await self._post_msearch_http(query, token)
             result["_token_generation"] = generation
-            rate_limited = result.get("status") in (403, 429)
+            self._check_access(result)
+            rate_limited = result.get("status") == 429
             if result.get("apiError"):
                 rate_limited = rate_limited or self._msearch_error_meta(
                     {"error": result["apiError"]}
@@ -207,6 +216,27 @@ class MeltwaterAPIClient:
                     loop.time() + self._rate_limit_cooldown,
                 )
             return result
+
+    def _check_access(self, result):
+        # Stop queued pages as well. Never copy the response or account into an error.
+        body = result.get("body")
+        if isinstance(body, str) and not result.get("ok"):
+            body = self._try_parse_json(body)
+        body = body if isinstance(body, dict) else {}
+        response = body.get("response")
+        err = result.get("apiError") or body.get("error") or (
+            response.get("error") if isinstance(response, dict) else None)
+        error = err if isinstance(err, dict) else {}
+        kind = str(error.get("errorType") or error.get("code") or err or "").casefold()
+        if any(marker in kind for marker in ("quotaexceeded", "quota_exceeded", "quotaexhausted",
+                                              "quota_exhausted", "insufficientcredits")):
+            self._access_block = "[QUOTA_EXCEEDED] 服务提示额度不足，已停止。请核对账户额度。"
+        elif (result.get("status") == 403 or str(error.get("status")) == "403"
+              or str(error.get("code")) == "403"
+              or any(marker in kind for marker in ("forbidden", "accessdenied", "access_denied"))):
+            self._access_block = "[ACCESS_DENIED] 服务拒绝访问，已停止。请核对权限。"
+        if self._access_block:
+            raise PermissionError(self._access_block)
 
     async def _post_msearch_http(self, query, token):
         try:
@@ -237,8 +267,9 @@ class MeltwaterAPIClient:
                 "apiError": data.get("error") if isinstance(data, dict) else None,
                 "parseError": None if isinstance(data, dict) and data.get("error") else "Missing response",
             }
-        if data.get("error"):
-            return {"ok": False, "status": response.status_code, "apiError": data["error"]}
+        error = data.get("error") or data["response"].get("error")
+        if error:
+            return {"ok": False, "status": response.status_code, "apiError": error}
         for hit in data["response"].get("hits") or []:
             body = hit.get("gyda") or {}
             if isinstance(body.get("body"), str):
@@ -270,6 +301,16 @@ class MeltwaterAPIClient:
             self._failed_refresh_generation = generation
             if self.browser_session:
                 self.browser_session.api_token = None
+            if self.desktop:
+                # Revalidate the same business account before retrying the original page.
+                self.access_token = None
+                await self.browser_session.login()
+                self.page = self.browser_session.page
+                if not await self.ensure_token():
+                    return False
+                self._token_generation += 1
+                self._failed_refresh_generation = None
+                return True
             token_data = await self._call_reset_token_api()
             if not (token_data and token_data.get("access_token")):
                 token_data = await self._extract_token_from_storage()
@@ -287,6 +328,8 @@ class MeltwaterAPIClient:
 
     def _save_token_to_file(self):
         """保存 token 到 PostgreSQL 缓存"""
+        if self.desktop:
+            return
         try:
             from db import cache as pg_cache
 
@@ -302,6 +345,8 @@ class MeltwaterAPIClient:
 
     def _load_token_from_file(self) -> bool:
         """从 PostgreSQL 缓存加载 token"""
+        if self.desktop:
+            return False
         try:
             from db import cache as pg_cache
 
@@ -396,6 +441,8 @@ class MeltwaterAPIClient:
         Returns:
             bool: 是否成功获取有效token
         """
+        if self.desktop:
+            return await self.login_and_get_token()
         logger.info("🔑 检查token缓存...")
         
         # 1. 尝试从缓存加载token
@@ -442,7 +489,7 @@ class MeltwaterAPIClient:
             return True
 
         # 方法2: 等待在途的 resetToken 响应（不再 sleep(2) 猜时间）
-        if bs:
+        if bs and not self.desktop:
             token = await bs.wait_for_api_token(timeout=5)
             if token:
                 self.access_token = token
@@ -459,6 +506,8 @@ class MeltwaterAPIClient:
             logger.info("通过 resetToken 获取到 API token")
             return True
 
+        if self.desktop:
+            return False
         # 方法4: localStorage 兜底
         token_data = await self._extract_token_from_storage()
         if token_data and token_data.get("access_token"):
@@ -558,6 +607,10 @@ class MeltwaterAPIClient:
         改用 page.expect_response 在网络层捕获响应体，绕过 CORS。
         """
         def _is_api_token_url(url: str) -> bool:
+            if self.desktop:
+                endpoint = urlsplit(url)
+                return (endpoint.scheme == "https" and endpoint.netloc == "live.gaf-identity-provider.meltwater.io"
+                        and endpoint.path.rstrip("/").rsplit("/", 1)[-1] in {"token", "resetToken"})
             if "resetToken" in url:
                 return True
             # 现网常见：gaf-identity-provider 的 token/refresh 才是 msearch 可用的 API token
@@ -575,13 +628,13 @@ class MeltwaterAPIClient:
                     )
                 except Exception as e:
                     # 导航异常不致命——resetToken 可能仍会到达
-                    logger.debug(f"explore 导航异常（resetToken 可能仍会到达）: {e}")
+                    logger.debug("Explore 导航未完成（{}）", type(e).__name__)
             resp = await resp_info.value
             data = await resp.json()
             token = ((data.get("token") or data.get("access_token")
                       or data.get("accessToken")) if isinstance(data, dict) else None)
             if token:
-                logger.info(f"✓ 拦截到 API token（{resp.url.split('?')[0]}）")
+                logger.info("融文认证已更新")
                 return {
                     "access_token": token,
                     "refresh_token": data.get("refresh_token") or data.get("refreshToken"),
@@ -591,6 +644,9 @@ class MeltwaterAPIClient:
                 f"{list(data.keys()) if isinstance(data, dict) else type(data).__name__}"
             )
         except Exception as e:
+            if self.desktop:
+                logger.warning("融文认证未完成（{}）", type(e).__name__)
+                return None
             logger.warning(f"拦截 resetToken 响应失败: {e}")
 
         # expect_response 可能与 page.on("response") 竞态：handler 已写入 bs.api_token
@@ -1980,11 +2036,11 @@ class MeltwaterAPIClient:
         
         if not quiet:
             logger.info(f"API响应状态: {status}")
-        if not result.get("ok") and body:
+        if not self.desktop and not result.get("ok") and body:
             logger.error(f"API响应内容: {str(body)[:500]}")
         
         if status == 401:
-            logger.warning(f"Token认证失败: {str(body)[:300]}")
+            logger.warning("融文认证已失效")
             if _retry_count < 2:
                 logger.info("token 失效，通过 resetToken / 重新登录刷新…")
                 if await self._refresh_after_unauthorized(
@@ -2009,8 +2065,8 @@ class MeltwaterAPIClient:
                 "_msearch_error": "auth_refresh_failed",
             }
         
-        if status in (429, 403):
-            logger.error(f"API 限流/拒绝: {status}")
+        if status == 429:
+            logger.error("API 暂时限流 (429)")
             return [], {
                 "_retryable": True,
                 "_rate_limited": True,
@@ -2023,7 +2079,7 @@ class MeltwaterAPIClient:
 
         if result.get("apiError"):
             err = result["apiError"]
-            logger.error(f"API返回错误: {err}")
+            logger.error("服务返回业务错误，已省略响应内容")
             self._dump_msearch_debug({"error": err}, "body_error")
             return [], self._msearch_error_meta({"error": err})
 
@@ -2089,10 +2145,11 @@ class MeltwaterAPIClient:
         if not isinstance(data, dict) or "error" not in data:
             return {}
         err = data.get("error")
-        meta: Dict[str, Any] = {"_msearch_error": err, "_retryable": True}
+        meta: Dict[str, Any] = {"_msearch_error": "service_error", "_retryable": True}
         # HTTP 200 包 429 错误体（search.rateLimitError）也要触发限流冷却
         if isinstance(err, dict) and "rateLimit" in str(err.get("errorType", "")):
             meta["_rate_limited"] = True
+            meta["_msearch_error"] = "rate_limited"
         return meta
 
     def _dump_msearch_debug(self, data: Any, reason: str) -> None:
@@ -2230,6 +2287,8 @@ class MeltwaterAPIClient:
                     ),
                     timeout=self.MSEARCH_TIMEOUT,
                 )
+            except PermissionError:
+                raise
             except asyncio.TimeoutError:
                 logger.error(f"第 {page} 页请求超时（{self.MSEARCH_TIMEOUT}s），视为失败")
                 items, response_data = [], {
